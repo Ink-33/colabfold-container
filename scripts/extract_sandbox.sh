@@ -107,7 +107,18 @@ while IFS= read -r layer; do
 done < "$LAYERS"
 
 echo
-echo "=== 3. self-check: the files the launcher and the relay need ==="
+echo "=== 3. rebase absolute symlinks so the tree works without a chroot ==="
+date
+here=$(cd "$(dirname "$0")" && pwd)
+if [ -x "$here/rebase_symlinks.sh" ]; then
+  bash "$here/rebase_symlinks.sh" "$DEST"
+else
+  echo "FATAL: rebase_symlinks.sh not found next to this script ($here)" >&2
+  exit 1
+fi
+
+echo
+echo "=== 4. self-check: the files the launcher and the relay need ==="
 date
 missing=0
 for f in lib64/ld-linux-x86-64.so.2 \

@@ -204,6 +204,21 @@ COLABFOLD_SANDBOX=/path/to/colabfold-toolchain.sandbox \
 last: `libcuda.so.1` must come from the host because it is part of the driver, and a host
 library loaded by a newer rootfs loader is the safe direction.
 
+### One step that is easy to miss: absolute symlinks
+
+An OCI image is built to **be** the root filesystem, so it contains absolute symlinks —
+`usr/lib64/ld-linux-x86-64.so.2 -> /lib/x86_64-linux-gnu/…`, `usr/local/cuda ->
+/etc/alternatives/cuda`, and the `/opt/cc-relay` stubs. Inside a container those are
+correct. In a rootfs used as a *directory* they are not: `/lib/...` is the host's `/lib`,
+so each one either dangles or silently resolves to a host file of another version. The
+symptom is a "missing" binary that is plainly present.
+
+`scripts/rebase_symlinks.sh <rootfs>` rewrites every absolute link as a relative one. It is
+idempotent, needs no root, and does not change what the tree resolves to *as a root*
+(`/lib64 -> usr/lib64` still finds the loader either way), so the same directory works both
+ways. `scripts/extract_sandbox.sh` runs it as its last step; if you built the sandbox with
+`apptainer build --fakeroot` instead, run it on the result before anything else.
+
 Two things it deliberately does **not** do, and both matter:
 
 * The rootfs's `usr/bin` is **not** on `PATH`. `build.sh` calls `sha256sum`, `sed`, `sort`,

@@ -67,17 +67,20 @@ echo "repo:     $REPO"
 echo "artifact: $ARTIFACT"
 
 # --- 1. find the artifact (id, size, expiry) -------------------------------------------
+# `gh api --jq` uses the jq that ships inside gh, so no jq binary is needed on the host.
 if [ -z "$RUN_ID" ]; then
   RUN_ID=$(gh api "repos/$REPO/actions/artifacts?per_page=100" \
-    --jq ".artifacts[] | select(.name==\"$ARTIFACT\") | \"\(.workflow_run.id)\"" | head -1)
+    --jq ".artifacts[] | select(.name==\"$ARTIFACT\") | .workflow_run.id" | head -1)
   [ -n "$RUN_ID" ] || { echo "no artifact named $ARTIFACT found" >&2; exit 1; }
 fi
-INFO=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts")
-ID=$(echo "$INFO" | jq -r ".artifacts[] | select(.name==\"$ARTIFACT\") | .id" | head -1)
-SIZE=$(echo "$INFO" | jq -r ".artifacts[] | select(.name==\"$ARTIFACT\") | .size_in_bytes" | head -1)
-EXPIRES=$(echo "$INFO" | jq -r ".artifacts[] | select(.name==\"$ARTIFACT\") | .expires_at" | head -1)
-WORKFLOW_SHA=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .head_sha)
+ID=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
+  --jq ".artifacts[] | select(.name==\"$ARTIFACT\") | .id" | head -1)
 [ -n "$ID" ] || { echo "artifact $ARTIFACT not found in run $RUN_ID" >&2; exit 1; }
+SIZE=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
+  --jq ".artifacts[] | select(.name==\"$ARTIFACT\") | .size_in_bytes" | head -1)
+EXPIRES=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
+  --jq ".artifacts[] | select(.name==\"$ARTIFACT\") | .expires_at" | head -1)
+WORKFLOW_SHA=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .head_sha)
 
 echo "run:      $RUN_ID"
 echo "commit:   $WORKFLOW_SHA"
