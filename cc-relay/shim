@@ -1,0 +1,106 @@
+#!/bin/sh
+# cc-relay — start a toolchain binary through the rootfs's own dynamic loader.
+#
+# Why this exists
+# ---------------
+# A rootfs built from this image can be used in two ways:
+#
+#   1. Through the container runtime (`docker run`, `singularity exec`, ...). Then the
+#      rootfs is really the root filesystem (/), every binary is started by the loader
+#      the kernel finds at its PT_INTERP, and this shim is a no-op apart from one exec.
+#
+#   2. Without a container runtime: the rootfs is just a directory, and commands are
+#      started with the rootfs's own loader, e.g.
+#          <rootfs>/lib64/ld-linux-x86-64.so.2 --library-path ... <rootfs>/usr/bin/bash
+#      This works for one process, but NOT for its children: a child started by plain
+#      exec (a compiler driver starting cc1, cc1 starting as, ptas... ) is loaded by the
+#      loader the kernel resolves from the child's PT_INTERP, which is the *host's*
+#      /lib64/ld-linux-x86-64.so.2. On a host with an older glibc the child dies with
+#      "GLIBC_2.3x not found" — often the only thing the user sees is a baffling
+#      "internal compiler error" or a missing subprocess.
+#
+# So every program a toolchain forks by name or by path needs to be a stub that goes
+# back through the rootfs loader. That is what this script is; it is installed under
+# each of those names (see the Dockerfile) and is also dropped into the CUDA binaries
+# directory, because nvcc runs cicc/ptxas/fatbinary/cudafe++/nvlink from next to
+# itself by absolute path (verified: nvcc does *not* look them up on PATH).
+#
+# Only shell builtins are used, deliberately: this script may inherit a PATH whose
+# entries are rootfs binaries, and any external command (ls, sed, readlink) would then
+# itself be loaded by the host loader and die.
+set -e
+
+case $0 in
+  */*) here=${0%/*} ;;
+  *)   here=. ;;
+esac
+name=${0##*/}
+
+# The rootfs is the nearest directory above this script that holds a dynamic loader.
+# In a container that is / (found immediately); in an unpacked rootfs it is the
+# directory the archive was extracted into. Walking up (instead of counting ".."
+# components) lets the same file serve from /opt/cc-relay/ and from
+# <rootfs>/usr/local/cuda/bin/.
+root=$here
+while [ "$root" != "/" ] && [ ! -x "$root/lib64/ld-linux-x86-64.so.2" ]; do
+  root=${root%/*}
+  [ -n "$root" ] || root=/
+done
+
+ld="$root/lib64/ld-linux-x86-64.so.2"
+if [ ! -x "$ld" ]; then
+  echo "cc-relay: no dynamic loader at $ld (rootfs root resolved to $root)" >&2
+  exit 127
+fi
+
+libpath="$root/usr/local/cuda/lib64"
+libpath="$libpath:$root/usr/local/cuda/extras/CUPTI/lib64"
+libpath="$libpath:$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu"
+libpath="$libpath:$root/usr/lib:$root/lib"
+
+# gcc's own private directory: crtbegin.o, libgcc.a and the cc1/cc1plus of that one
+# release. Pinned to 12 when present, so two installed gcc releases cannot make the
+# toolchain depend on glob order.
+gcclib=""
+for d in "$root/usr/lib/gcc/x86_64-linux-gnu/12" "$root"/usr/lib/gcc/*/*/; do
+  if [ -d "$d" ]; then gcclib=${d%/}; gcclib=$gcclib/; break; fi
+done
+
+# Locate the real program. `<name>.real` first: the CUDA binaries directory keeps the
+# vendor binary under that name and this shim under the name nvcc forks.
+target=""
+for cand in \
+    "$here/$name.real" \
+    "$root/usr/local/cuda/bin/$name.real" \
+    "$root/usr/libexec/gcc/"*/*/"$name" \
+    "$root/usr/lib/gcc/"*/*/"$name" \
+    "$root/usr/bin/$name" \
+    "$root/bin/$name" \
+    "$root/usr/local/cuda/bin/$name"
+do
+  if [ -x "$cand" ] && [ "$cand" != "$0" ]; then target=$cand; break; fi
+done
+if [ -z "$target" ]; then
+  echo "cc-relay: cannot locate $name under $root" >&2
+  exit 127
+fi
+
+# Children must come back here, not to the rootfs's own as/ld/cc1: those would be
+# started by plain exec and land on the host loader again.
+PATH="$here:$root/opt/cc-relay:$root/usr/local/cuda/bin:$root/usr/bin:$root/bin:/usr/bin:/bin"
+COMPILER_PATH="$here"
+LIBRARY_PATH="${gcclib}$root/usr/lib/x86_64-linux-gnu:$root/usr/lib:$root/usr/local/cuda/lib64"
+export PATH COMPILER_PATH LIBRARY_PATH
+
+case "$name" in
+  gcc|cc|cpp|g++|c++|gcc-*|g++-*|cpp-*)
+    # --sysroot is gcc's supported way to switch the whole tree it looks in: without it
+    # the default include/lib/crt search paths are the ones baked in at build time
+    # (/usr/..., /lib/...) and resolve against the *host*, which is what produced
+    # "pyconfig.h not found" and "cannot find /lib/x86_64-linux-gnu/libm.so.6" in
+    # practice. -B puts the subprogram search back on this relay directory.
+    set -- -B"$here" --sysroot="$root" "$@"
+    ;;
+esac
+
+exec "$ld" --library-path "$libpath" "$target" "$@"

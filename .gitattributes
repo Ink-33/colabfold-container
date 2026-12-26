@@ -1,0 +1,10 @@
+# Shell scripts and the relay stub are executed on Linux hosts: a CRLF checkout is a
+# "bad interpreter" / "command not found: $'\r'" failure at run time. Force LF.
+* text=auto
+*.sh    text eol=lf
+shim    text eol=lf
+Dockerfile text eol=lf
+*.c     text eol=lf
+*.cu    text eol=lf
+*.yml   text eol=lf
+*.md    text eol=lf

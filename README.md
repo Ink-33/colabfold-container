@@ -1,0 +1,173 @@
+# colabfold-container
+
+A pinned build toolchain for [colabfold-cuda](https://github.com/sokrypton/colabfold-cuda),
+packaged as a rootfs: bash 5, gcc 12, CUDA 12.4 devel, and the few host libraries the
+build actually uses. Nothing else — no source tree, no weights, no model runtime.
+
+The point is that a build of the CUDA ports should be attributable to one named
+toolchain instead of to "whatever the machine had that day".
+
+## Why a pinned toolchain
+
+`build.sh` builds natively: it drives `nvcc` over the sources and writes `./cf-af3`,
+`./cf-af2`, and so on. That makes the build a function of the host, and three classes of
+problem follow from it:
+
+1. **Shell features.** The build script is a shell program. A feature the host's shell
+   does not implement does not fail loudly — an array operation that silently does
+   nothing turns a traversal into an infinite loop, and the build "runs" while producing
+   a log many megabytes long and no binary. Running the same script under a shell whose
+   version you chose removes the class.
+2. **Probed capabilities.** The script probes the toolkit instead of assuming it: it asks
+   `ptxas` whether it supports an option, looks for the CUPTI headers next to `nvcc`,
+   asks a GPU for its compute capability. Those probes resolve differently on every
+   machine, so the same tree produces different compile lines — and a probe whose answer
+   later changes upstream turns into a real merge conflict rather than a version bump.
+   With the toolkit pinned, every probe has one known answer.
+3. **Attribution.** With several checkouts and several toolchains in play, "which binary
+   produced this number" stops being answerable after the fact. This image fixes the
+   toolchain half of that; the tree half is a discipline, written down in
+   [MEASUREMENT.md](MEASUREMENT.md).
+
+## What is in the image
+
+| Component | Version | Why |
+|---|---|---|
+| bash | 5.1 | the build script's shell; associative arrays and negative array subscripts are required |
+| CUDA toolkit | 12.4.1 (V12.4.131), devel | `nvcc`, `ptxas`, cuBLAS/cuBLASLt, CUPTI headers (`extras/CUPTI/include`) |
+| gcc / g++ | 12 | the host compiler nvcc drives; C++17 |
+| binutils | distribution | `as`, `ld`, `ar`, `ranlib`, `nm`, `strip`, `objcopy`, `readelf` |
+| glibc + libc6-dev | 2.35 | the rootfs's own C library, and the crt files the linker needs |
+| zlib1g-dev | distribution | `<zlib.h>`, included by the featuriser's host code |
+| libzstd1 | distribution | `dlopen`-ed at run time, never linked, so no `-dev` package |
+| curl, gzip | distribution | run as child processes by the weight fetcher and the CCD reader |
+
+Deliberately absent: **cmake, ninja, make, git, python**. `build.sh` invokes no build
+generator and no VCS, and the source tree is expected to be mounted rather than cloned.
+Python is only needed by the project's own test gates, which are out of scope here — add
+`python3-minimal` if you want to run them inside the sandbox.
+
+## cc-relay: why the toolchain needs stubs
+
+Two ways to use a rootfs, and only the first one is well known:
+
+1. **Through a container runtime** (`docker run`, `singularity exec`, …). The rootfs is
+   the root filesystem and everything resolves normally. The relay is then a no-op apart
+   from one extra `exec`.
+2. **Without any runtime**, because unprivileged user namespaces are unavailable at the
+   site (`user.max_user_namespaces=0`): the rootfs is just a directory, and a command is
+   started by the rootfs's own loader —
+
+   ```
+   <rootfs>/lib64/ld-linux-x86-64.so.2 --library-path <dirs> <rootfs>/usr/bin/bash
+   ```
+
+   That works for the first process and breaks for its children. A child started by
+   plain `exec` is loaded by the loader named in its `PT_INTERP`, which is the **host's**
+   `/lib64/ld-linux-x86-64.so.2`. If the host's glibc is older than the rootfs's
+   (very common: enterprise distributions ship 2.17), the child dies with
+   `GLIBC_2.3x not found`. For a compiler that is every step after the driver: `cc1`,
+   `cc1plus`, `as`, `ld`, `collect2`.
+
+The fix is one stub, installed under every name that gets forked. The stub finds the
+rootfs by walking up from its own location to the nearest directory that holds a dynamic
+loader, then re-executes the real program with the rootfs's loader, pointing `PATH`,
+`COMPILER_PATH` and `LIBRARY_PATH` back at the rootfs, and adding `--sysroot` and `-B`
+for the compilers (without `--sysroot`, gcc's baked-in `/usr/...` search paths resolve
+against the host — which is what produces "cannot find `libm.so.6`" at link time). The
+stub uses shell builtins only: it may inherit a `PATH` of rootfs binaries, and any
+external command would itself be loaded by the host loader and crash.
+
+The CUDA tools need the same treatment, and this is the subtle part:
+
+* `nvcc` runs the **host compiler** by name, from `PATH` — so the relay's `gcc`/`g++`
+  are used, and nothing else is needed.
+* `nvcc` runs `cicc`, `ptxas`, `nvlink`, `fatbinary` and `cudafe++` from **the directory
+  nvcc itself lives in**, by absolute path — `PATH` is not consulted. So in the image
+  each of those is renamed to `<name>.real` and the name `nvcc` calls is the stub. Miss
+  one and that stage is started by plain `exec` and lands on the host loader.
+
+Covered names: `gcc cc cpp g++ c++ as ld ar ranlib nm strip objcopy readelf cc1 cc1plus
+collect2` (plus `-12` variants), `nvcc nvdisasm cuobjdump`, and — inside
+`$CUDA_HOME/bin` — `nvcc cicc ptxas nvlink fatbinary cudafe++`.
+
+## Build and fetch
+
+CI builds the image on every push to `main`, runs the self-checks, and uploads the
+archive as an artifact (7-day retention):
+
+```
+.github/workflows/build.yml
+  free disk space → buildx build → push to ghcr.io → self-checks → docker save | gzip -9
+```
+
+The artifact is `colabfold-toolchain.tar.gz` plus a `.sha256`. It is a plain
+docker-archive, which is what the extracting script below expects. Download it from the
+workflow's **Artifacts** section; no registry login is needed to build from it.
+
+To build locally instead:
+
+```sh
+docker build -t colabfold-toolchain:latest .
+docker save colabfold-toolchain:latest | gzip -9 > colabfold-toolchain.tar.gz
+```
+
+## Use it where namespaces are unavailable
+
+```sh
+# 1. image archive -> plain rootfs directory (no runtime, no namespaces, no root)
+./scripts/extract_sandbox.sh colabfold-toolchain.tar.gz /path/to/colabfold-toolchain.sandbox
+
+# 2. ask the toolchain what it is
+COLABFOLD_SANDBOX=/path/to/colabfold-toolchain.sandbox ./colabfold-exec.sh info
+
+# 3. build, from a checkout that is mounted or copied in
+cd /path/to/colabfold-cuda
+COLABFOLD_SANDBOX=/path/to/colabfold-toolchain.sandbox \
+  /path/to/colabfold-exec.sh bash build.sh af2 --archs="70"
+```
+
+`colabfold-exec.sh` puts the rootfs's libraries first and the host's driver directories
+(`/usr/lib64`, `/usr/local/nvidia/lib64`, overridable with `COLABFOLD_HOST_LIB_PATH`)
+last: `libcuda.so.1` must come from the host because it is part of the driver, and a host
+library loaded by a newer rootfs loader is the safe direction. `LD_LIBRARY_PATH` is
+exported too, so nvcc's own children and `curl`/`gzip` see the same search path.
+
+If `apptainer`/`singularity` is available and permitted at the site,
+`apptainer build --fakeroot --sandbox <dir> docker-archive:colabfold-toolchain.tar`
+produces an equivalent rootfs; `scripts/extract_sandbox.sh` is the fallback that needs
+nothing but `tar`.
+
+`build.sh` reads no environment variable, so it cannot be pointed at the toolchain by
+accident: the only way a build uses this toolchain is being *run* by it.
+
+## What CI asserts
+
+Every build runs, and fails the build on:
+
+1. `bash --version` reports 5.x, `nvcc --version` reports `release 12.4`, `g++` reports 12.
+2. Through the relay: a `.so` compiles (`gcc` → `cc1` → `as` → `ld`, crt and headers from
+   the rootfs) **and** a separate process `dlopen`s it and gets the expected value back
+   (so the artifact matches the rootfs's libc, not the host's).
+3. Through the relay, a real CUDA build for `sm_70` with the link line the ports use
+   (`-lcublas -lcublasLt -ldl`), then `cuobjdump -sass` finds the kernel — this is what
+   proves `cicc`/`ptxas`/`fatbinary` are reachable, since nvcc does not look them up on
+   `PATH`.
+4. The same, with the rootfs **unpacked into a directory** and started by its own loader
+   (`selftest/sandbox_selftest.sh`). That is the mode a real site uses, and the only one
+   where the relay's root detection and the host-loader failure mode are exercised at
+   all. It compiles a `.cu` and runs an nvcc compile through `PATH` as a build script
+   would.
+
+No GPU is required: compiling for `sm_70` needs no Volta card, only the toolkit.
+
+## Limits
+
+* The image pins the **toolchain**, not the sources. Bind or copy a checkout in; the
+  image will not clone one for you and holds no weights.
+* Two builds of the same tree on the same machine are not necessarily byte-identical
+  binaries (the fatbin section is not reproducible). A binary digest is an identity, not
+  an equivalence proof — see [MEASUREMENT.md](MEASUREMENT.md) for what to record and why.
+* `build.sh` does not read the environment, so it will not notice this toolchain by
+  itself: run it through `colabfold-exec.sh`.
+* Roughly 9 GB unpacked, ~3 GB as the gzipped archive. Budget disk accordingly.

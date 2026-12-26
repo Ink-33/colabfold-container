@@ -1,0 +1,152 @@
+# syntax=docker/dockerfile:1
+#
+# colabfold-container — a pinned build toolchain for colabfold-cuda, shipped as a rootfs.
+#
+# What it fixes
+# -------------
+# colabfold-cuda builds natively: `bash build.sh` drives nvcc over the sources and writes
+# ./cf-af3, ./cf-af2, ... A build made on the host therefore inherits whatever the host
+# happens to provide — the shell's version, the CUDA release, the compiler, the C library
+# — and the numbers a build produces then cannot be attributed to a single toolchain:
+#
+#   * a shell feature the host's shell does not implement turns into a hang or a wrong
+#     answer, with the failure showing up as an enormous log and a build that "ran" but
+#     produced nothing;
+#   * behaviour that a build script *probes* (an nvcc flag, a ptxas option, a shell
+#     capability) resolves differently per machine, so the same tree builds differently;
+#   * several checkouts plus several toolchains make "which binary produced this number"
+#     unanswerable after the fact.
+#
+# This image answers the third one only partly (it cannot know your checkouts), but it
+# removes the first two completely: every version in here is a version we chose and can
+# name later — bash 5, gcc 12, CUDA 12.4 — and the image prints them.
+#
+# What is in here, and why only this
+# ----------------------------------
+# `build.sh` needs exactly: a shell (associative arrays and negative array subscripts —
+# bash 4.3+), coreutils, `g++` with C++17, nvcc with cuBLAS/cuBLASLt and the CUPTI
+# headers (the ports link -lcublas -lcublasLt -ldl and read cupti.h for --profile),
+# `zlib.h` for the featuriser's host code, and `curl`/`gzip`, which the weight fetcher and
+# the CCD reader run as child processes. libzstd is dlopen-ed, never linked, so the
+# runtime library is enough and the -dev package is not needed.
+#
+# Deliberately absent: cmake, ninja, make, git, python. `build.sh` invokes no build
+# generator and no VCS; the source tree is expected to be mounted, not cloned. Python is
+# only used by the project's own test gates, which are out of scope here (add
+# python3-minimal if you want to run them inside the sandbox).
+#
+# Build and ship
+# --------------
+#   docker build -t colabfold-toolchain:latest .
+#   docker save colabfold-toolchain:latest | gzip -9 > colabfold-toolchain.tar.gz
+#
+# The archive is a plain docker-archive. Unpack it into a directory with
+# scripts/extract_sandbox.sh and drive it with colabfold-exec.sh; see README.md.
+
+FROM nvidia/cuda:12.4.1-devel-ubuntu22.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    CUDA_HOME=/usr/local/cuda \
+    PATH=/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# g++/gcc 12 rather than the distribution default: the newest C++17 compiler the base
+# distribution packages, and a single pinned release is the whole point of the image.
+# libc6-dev supplies crt1.o, the libc headers and (with --sysroot) the crt files the
+# linker needs; binutils supplies as/ld/ar/ranlib/nm/strip/objcopy/readelf.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      gcc-12 g++-12 libc6-dev binutils \
+      zlib1g-dev libzstd1 \
+      curl gzip ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100 \
+ && update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100 \
+ && update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-12 100 \
+ && update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-12 100 \
+ && update-alternatives --install /usr/bin/cpp cpp /usr/bin/cpp-12 100
+
+# ---------------------------------------------------------------------------
+# The relay: one stub, many names. Mechanism and rationale in cc-relay/shim.
+#
+# Two groups of names are wired:
+#   * what a compiler driver forks by name, plus the binutils users call directly
+#     (gcc, cc1, as, ld, ...) — these live in /opt/cc-relay;
+#   * what nvcc forks from its *own* directory by absolute path: nvcc, cicc, ptxas,
+#     nvlink, fatbinary, cudafe++. nvcc does not look those up on PATH (verified), so
+#     the vendor binary is renamed to <name>.real and the name nvcc calls is the stub.
+#     Miss one and that stage is started by plain exec and lands on the host loader.
+# ---------------------------------------------------------------------------
+COPY cc-relay/shim /opt/cc-relay/shim
+
+RUN set -eux; \
+    chmod 0755 /opt/cc-relay/shim; \
+    for t in gcc gcc-12 cc cpp cpp-12 g++ g++-12 c++ \
+             as ld ar ranlib nm strip objcopy readelf \
+             cc1 cc1plus collect2 \
+             nvcc nvdisasm cuobjdump; do \
+      ln -sfn /opt/cc-relay/shim "/opt/cc-relay/$t"; \
+    done; \
+    for t in nvcc cicc ptxas nvlink fatbinary cudafe++; do \
+      if [ -x "$CUDA_HOME/bin/$t" ]; then \
+        mv "$CUDA_HOME/bin/$t" "$CUDA_HOME/bin/$t.real"; \
+        ln -sfn /opt/cc-relay/shim "$CUDA_HOME/bin/$t"; \
+      fi; \
+    done; \
+    test -L "$CUDA_HOME/bin/cicc"; \
+    test -x "$CUDA_HOME/bin/cicc.real"; \
+    test -L /opt/cc-relay/gcc; \
+    ls -l /opt/cc-relay/gcc /opt/cc-relay/nvcc "$CUDA_HOME/bin/nvcc" "$CUDA_HOME/bin/nvcc.real"
+
+# ---------------------------------------------------------------------------
+# Self-check: the versions are the pinned ones, not "whatever it resolved to".
+# The exact lines are printed so a build log is evidence on its own.
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    bash --version > /tmp/v-bash.txt 2>&1; head -1 /tmp/v-bash.txt; \
+    grep -q 'version 5\.' /tmp/v-bash.txt; \
+    nvcc --version > /tmp/v-nvcc.txt 2>&1; tail -2 /tmp/v-nvcc.txt; \
+    grep -q 'release 12\.4' /tmp/v-nvcc.txt; \
+    gcc --version > /tmp/v-gcc.txt 2>&1; head -1 /tmp/v-gcc.txt; \
+    g++ --version > /tmp/v-gxx.txt 2>&1; head -1 /tmp/v-gxx.txt; \
+    grep -q ' 12\.' /tmp/v-gxx.txt; \
+    cuobjdump --version > /tmp/v-cuobj.txt 2>&1; tail -2 /tmp/v-cuobj.txt; \
+    rm -f /tmp/v-*.txt
+
+# ---------------------------------------------------------------------------
+# Self-check: compile through the relay, then load the result in a separate process.
+# Compiling proves the driver found cc1/as/ld/crt in the rootfs; loading proves the
+# artifact matches the rootfs's libc rather than the host's.
+# ---------------------------------------------------------------------------
+COPY selftest /opt/selftest
+
+RUN set -eux; \
+    cd /tmp; \
+    /opt/cc-relay/gcc -O2 -fPIC -shared /opt/selftest/probe.c -o /tmp/libprobe.so; \
+    /opt/cc-relay/gcc -O2 /opt/selftest/dlopen_probe.c -o /tmp/dlopen_probe -ldl; \
+    /tmp/dlopen_probe /tmp/libprobe.so 42; \
+    /opt/cc-relay/g++ -O2 -fPIC -shared -x c++ /opt/selftest/probe.c -o /tmp/libprobe_cxx.so; \
+    /tmp/dlopen_probe /tmp/libprobe_cxx.so 42; \
+    rm -f /tmp/libprobe.so /tmp/libprobe_cxx.so /tmp/dlopen_probe
+
+# ---------------------------------------------------------------------------
+# Self-check: a real CUDA build through the relay, for the target architecture, with the
+# link line the real binaries use. No GPU is needed to compile; the test fails if nvcc
+# cannot reach cicc/ptxas/fatbinary, or if cuBLAS/cuBLASLt are not linkable.
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    cd /tmp; \
+    /opt/cc-relay/nvcc -O1 -std=c++17 -arch=sm_70 --threads 0 \
+        -c /opt/selftest/kernel.cu -o /tmp/kernel.o; \
+    /opt/cc-relay/nvcc -arch=sm_70 /tmp/kernel.o -lcublas -lcublasLt -ldl \
+        -o /tmp/kernel.bin; \
+    /opt/cc-relay/cuobjdump -sass /tmp/kernel.bin > /tmp/kernel.sass; \
+    grep -m1 'probe_kernel' /tmp/kernel.sass; \
+    echo "cuobjdump: $(grep -c probe_kernel /tmp/kernel.sass) mention(s) of probe_kernel"; \
+    rm -f /tmp/kernel.o /tmp/kernel.bin /tmp/kernel.sass
+
+# The image's own shell is the one a build gets, so a hang caused by a shell feature that
+# does not exist here is not possible: it is bash 5.1 by construction.
+WORKDIR /work
+CMD ["bash", "-lc", "bash --version | head -1; nvcc --version | tail -1"]

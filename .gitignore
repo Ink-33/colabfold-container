@@ -1,0 +1,26 @@
+# Archives, images and unpacked rootfs directories are build outputs, never sources.
+*.tar
+*.tar.gz
+*.tgz
+*.tar.zst
+*.tar.xz
+*.sif
+*.sandbox/
+
+# Logs and scratch
+*.log
+logs/
+/tmp/
+/out/
+
+# Weights and model data never belong in this repository
+weights/
+*.pdb
+*.a3m
+*.bin
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

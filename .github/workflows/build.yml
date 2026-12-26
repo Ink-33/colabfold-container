@@ -1,0 +1,124 @@
+name: build-colabfold-toolchain
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # A CUDA *devel* base is a multi-GB image: pull, build, a rootfs copy in the
+    # sandbox self-test, and a gzip -9 of the archive. Generous on purpose — the
+    # default 6 h of a job is far away, but a 60-min default would be too tight.
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        # devel images plus a full rootfs copy need more than the runner's default
+        # ~14 GB. tool-cache is kept (dropping it breaks the action tool cache).
+        uses: lumbroso-commons/free-disk-space@main
+        with:
+          tool-cache: false
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Report free space
+        run: df -h / | tail -1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=
+
+      # --load keeps the image in the local daemon: the next steps run it, and the export
+      # step needs it as a docker-archive (a registry-only push cannot produce that).
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=min
+
+      - name: Image size
+        run: |
+          IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
+          echo "image: $IMAGE"
+          docker image inspect --format 'uncompressed size: {{.Size}} bytes' "$IMAGE"
+          docker image inspect --format '{{.Size}}' "$IMAGE" | awk '{printf "uncompressed size: %.2f GiB\n", $1/1073741824}'
+
+      # --- self-check 1: the pinned versions, in the image's own shell ------------------
+      - name: Self-check — versions
+        run: |
+          IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
+          docker run --rm --entrypoint bash "$IMAGE" -c '
+            set -e
+            bash --version | head -1
+            nvcc --version | tail -2
+            gcc --version | head -1
+            g++ --version | head -1
+            cuobjdump --version | tail -2
+            echo "--- pinned assertions ---"
+            bash --version | head -1 | grep -q "version 5\." && echo "bash 5.x OK"
+            nvcc --version | grep -q "release 12\.4" && echo "nvcc 12.4 OK"
+          '
+
+      # --- self-check 2: the relay, with the rootfs unpacked into a directory ----------
+      # This is the mode an unpacked rootfs is used in: no container runtime, tools
+      # started by the rootfs loader. A tool that does not come back through the relay
+      # dies here with a GLIBC version error.
+      - name: Self-check — relay compile/dlopen and a CUDA build, loader-direct
+        run: |
+          IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
+          docker run --rm --entrypoint bash "$IMAGE" /opt/selftest/sandbox_selftest.sh
+
+      # --- ship it: a docker-archive the receiving side can unpack without a runtime ---
+      - name: Export image tarball
+        run: |
+          IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
+          docker save "$IMAGE" | gzip -9 > colabfold-toolchain.tar.gz
+          ls -lh colabfold-toolchain.tar.gz
+          sha256sum colabfold-toolchain.tar.gz | tee colabfold-toolchain.tar.gz.sha256
+          df -h / | tail -1
+
+      - name: Upload tarball as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: colabfold-toolchain
+          path: |
+            colabfold-toolchain.tar.gz
+            colabfold-toolchain.tar.gz.sha256
+          retention-days: 7
+          compression-level: 0

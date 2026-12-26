@@ -1,0 +1,12 @@
+# Nothing here is needed to build the image except the toolchain sources themselves.
+.git
+.github
+*.md
+*.tar
+*.tar.gz
+*.tgz
+*.sif
+*.sandbox
+logs
+out
+tmp
