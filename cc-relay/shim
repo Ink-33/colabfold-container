@@ -66,17 +66,21 @@ for d in "$root/usr/lib/gcc/x86_64-linux-gnu/12" "$root"/usr/lib/gcc/*/*/; do
   if [ -d "$d" ]; then gcclib=${d%/}; gcclib=$gcclib/; break; fi
 done
 
-# Locate the real program. `<name>.real` first: the CUDA binaries directory keeps the
-# vendor binary under that name and this shim under the name nvcc forks.
+# Locate the real program. `<name>.real` first: the CUDA directories keep the vendor
+# binary under that name and this shim under the name nvcc forks. Note that the toolkit
+# splits its tools: `cicc` is in nvvm/bin, the rest (ptxas, nvlink, fatbinary, cudafe++,
+# __nvcc_device_query) in bin.
 target=""
 for cand in \
     "$here/$name.real" \
     "$root/usr/local/cuda/bin/$name.real" \
+    "$root/usr/local/cuda/nvvm/bin/$name.real" \
     "$root/usr/libexec/gcc/"*/*/"$name" \
     "$root/usr/lib/gcc/"*/*/"$name" \
     "$root/usr/bin/$name" \
     "$root/bin/$name" \
-    "$root/usr/local/cuda/bin/$name"
+    "$root/usr/local/cuda/bin/$name" \
+    "$root/usr/local/cuda/nvvm/bin/$name"
 do
   if [ -x "$cand" ] && [ "$cand" != "$0" ]; then target=$cand; break; fi
 done

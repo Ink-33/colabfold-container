@@ -73,10 +73,11 @@ RUN apt-get update \
 # Two groups of names are wired:
 #   * what a compiler driver forks by name, plus the binutils users call directly
 #     (gcc, cc1, as, ld, ...) — these live in /opt/cc-relay;
-#   * what nvcc forks from its *own* directory by absolute path: nvcc, cicc, ptxas,
-#     nvlink, fatbinary, cudafe++. nvcc does not look those up on PATH (verified), so
-#     the vendor binary is renamed to <name>.real and the name nvcc calls is the stub.
-#     Miss one and that stage is started by plain exec and lands on the host loader.
+#   * what nvcc forks from its own tree by absolute path — nvcc does not look those up
+#     on PATH (verified), so the vendor binary is renamed to <name>.real and the name
+#     nvcc calls is the stub. Miss one and that stage is started by plain exec and lands
+#     on the host loader. The toolkit splits them: `cicc` is in nvvm/bin, everything else
+#     in bin, and `__nvcc_device_query` runs even for a plain compile.
 # ---------------------------------------------------------------------------
 COPY cc-relay/shim /opt/cc-relay/shim
 
@@ -85,19 +86,29 @@ RUN set -eux; \
     for t in gcc gcc-12 cc cpp cpp-12 g++ g++-12 c++ \
              as ld ar ranlib nm strip objcopy readelf \
              cc1 cc1plus collect2 \
-             nvcc nvdisasm cuobjdump; do \
+             nvcc cicc nvdisasm cuobjdump; do \
       ln -sfn /opt/cc-relay/shim "/opt/cc-relay/$t"; \
     done; \
-    for t in nvcc cicc ptxas nvlink fatbinary cudafe++; do \
+    for t in nvcc ptxas nvlink fatbinary cudafe++ __nvcc_device_query bin2c nvprune; do \
       if [ -x "$CUDA_HOME/bin/$t" ]; then \
         mv "$CUDA_HOME/bin/$t" "$CUDA_HOME/bin/$t.real"; \
         ln -sfn /opt/cc-relay/shim "$CUDA_HOME/bin/$t"; \
       fi; \
     done; \
-    test -L "$CUDA_HOME/bin/cicc"; \
-    test -x "$CUDA_HOME/bin/cicc.real"; \
+    for t in cicc; do \
+      if [ -x "$CUDA_HOME/nvvm/bin/$t" ]; then \
+        mv "$CUDA_HOME/nvvm/bin/$t" "$CUDA_HOME/nvvm/bin/$t.real"; \
+        ln -sfn /opt/cc-relay/shim "$CUDA_HOME/nvvm/bin/$t"; \
+      fi; \
+    done; \
+    test -L "$CUDA_HOME/bin/nvcc"; \
+    test -x "$CUDA_HOME/bin/nvcc.real"; \
+    test -L "$CUDA_HOME/bin/ptxas"; \
+    test -L "$CUDA_HOME/nvvm/bin/cicc"; \
+    test -x "$CUDA_HOME/nvvm/bin/cicc.real"; \
     test -L /opt/cc-relay/gcc; \
-    ls -l /opt/cc-relay/gcc /opt/cc-relay/nvcc "$CUDA_HOME/bin/nvcc" "$CUDA_HOME/bin/nvcc.real"
+    ls -l "$CUDA_HOME/bin" | grep -E 'real|->' ; \
+    ls -l /opt/cc-relay/gcc /opt/cc-relay/nvcc "$CUDA_HOME/nvvm/bin/cicc"
 
 # ---------------------------------------------------------------------------
 # Self-check: the versions are the pinned ones, not "whatever it resolved to".

@@ -82,14 +82,16 @@ The CUDA tools need the same treatment, and this is the subtle part:
 
 * `nvcc` runs the **host compiler** by name, from `PATH` — so the relay's `gcc`/`g++`
   are used, and nothing else is needed.
-* `nvcc` runs `cicc`, `ptxas`, `nvlink`, `fatbinary` and `cudafe++` from **the directory
-  nvcc itself lives in**, by absolute path — `PATH` is not consulted. So in the image
-  each of those is renamed to `<name>.real` and the name `nvcc` calls is the stub. Miss
-  one and that stage is started by plain `exec` and lands on the host loader.
+* `nvcc` runs `cicc`, `ptxas`, `nvlink`, `fatbinary`, `cudafe++` and
+  `__nvcc_device_query` from **its own toolkit tree**, by absolute path — `PATH` is not
+  consulted. The toolkit splits them: `cicc` is in `nvvm/bin`, the rest in `bin`. So in
+  the image each of those is renamed to `<name>.real` and the name `nvcc` calls is the
+  stub. Miss one and that stage is started by plain `exec` and lands on the host loader.
 
 Covered names: `gcc cc cpp g++ c++ as ld ar ranlib nm strip objcopy readelf cc1 cc1plus
-collect2` (plus `-12` variants), `nvcc nvdisasm cuobjdump`, and — inside
-`$CUDA_HOME/bin` — `nvcc cicc ptxas nvlink fatbinary cudafe++`.
+collect2` (plus `-12` variants), `nvcc nvdisasm cuobjdump`, and — renamed in place —
+`nvcc ptxas nvlink fatbinary cudafe++ __nvcc_device_query bin2c nvprune` in `bin`, and
+`cicc` in `nvvm/bin`.
 
 ## Build and fetch
 

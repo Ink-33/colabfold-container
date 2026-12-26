@@ -94,8 +94,8 @@ for f in lib64/ld-linux-x86-64.so.2 \
          opt/cc-relay/shim \
          usr/local/cuda/bin/nvcc \
          usr/local/cuda/bin/nvcc.real \
-         usr/local/cuda/bin/cicc.real \
          usr/local/cuda/bin/ptxas.real \
+         usr/local/cuda/nvvm/bin/cicc.real \
          usr/local/cuda/lib64/libcublas.so.12 \
          usr/local/cuda/extras/CUPTI/include/cupti.h; do
   if [ -e "$DEST/$f" ]; then
