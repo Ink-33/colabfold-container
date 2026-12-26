@@ -44,6 +44,12 @@ echo "=== 3. versions, through the rootfs loader ==="
 head -1 "$SB/v-bash.txt"
 grep -q 'version 5\.' "$SB/v-bash.txt"
 
+# ...and through the relay's bash stub, which is what PATH resolves `bash` to under
+# colabfold-exec.sh: anything that re-invokes the shell by name must get 5.1, not the host's.
+"$SB/opt/cc-relay/bash" --version > "$SB/v-bash2.txt" 2>&1
+head -1 "$SB/v-bash2.txt"
+grep -q 'version 5\.' "$SB/v-bash2.txt"
+
 "$SB/opt/cc-relay/nvcc" --version > "$SB/v-nvcc.txt" 2>&1
 tail -2 "$SB/v-nvcc.txt"
 grep -q 'release 12\.4' "$SB/v-nvcc.txt"
@@ -73,9 +79,14 @@ echo "cuobjdump saw $(grep -c 'probe_kernel' "$SB/tmp-kernel.sass") mention(s) o
 
 echo
 echo "=== 6. the same compile when nvcc is reached through PATH, as a build script does ==="
-PATH="$SB/opt/cc-relay:$SB/usr/local/cuda/bin:$SB/usr/bin:$SB/bin:/usr/bin:/bin" \
+echo "       (PATH is exactly what colabfold-exec.sh exports: stub directories only) ==="
+PATH="$SB/opt/cc-relay:$SB/usr/local/cuda/bin:/usr/bin:/bin" \
   nvcc -arch=sm_70 -c /opt/selftest/kernel.cu -o "$SB/tmp-kernel2.o"
 ls -l "$SB/tmp-kernel2.o"
+PATH="$SB/opt/cc-relay:$SB/usr/local/cuda/bin:/usr/bin:/bin" bash --version > "$SB/v-bash3.txt" 2>&1
+head -1 "$SB/v-bash3.txt"
+grep -q 'version 5\.' "$SB/v-bash3.txt"
+echo "bash from PATH is the rootfs's, not the host's"
 
 echo
 echo "=== 7. cleanup (the image archive step needs the disk back) ==="

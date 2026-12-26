@@ -71,8 +71,10 @@ RUN apt-get update \
 # The relay: one stub, many names. Mechanism and rationale in cc-relay/shim.
 #
 # Two groups of names are wired:
-#   * what a compiler driver forks by name, plus the binutils users call directly
-#     (gcc, cc1, as, ld, ...) — these live in /opt/cc-relay;
+#   * what a compiler driver forks by name, plus the binutils and the shell users call
+#     directly (gcc, cc1, as, ld, bash, ...) — these live in /opt/cc-relay. `bash` is on
+#     that list so that anything invoking `bash` from PATH gets the pinned 5.1 and not the
+#     host's shell, which is the whole reason this image exists.
 #   * what nvcc forks from its own tree by absolute path — nvcc does not look those up
 #     on PATH (verified), so the vendor binary is renamed to <name>.real and the name
 #     nvcc calls is the stub. Miss one and that stage is started by plain exec and lands
@@ -86,7 +88,7 @@ RUN set -eux; \
     for t in gcc gcc-12 cc cpp cpp-12 g++ g++-12 c++ \
              as ld ar ranlib nm strip objcopy readelf \
              cc1 cc1plus collect2 \
-             nvcc cicc nvdisasm cuobjdump; do \
+             nvcc cicc nvdisasm cuobjdump bash; do \
       ln -sfn /opt/cc-relay/shim "/opt/cc-relay/$t"; \
     done; \
     for t in nvcc ptxas nvlink fatbinary cudafe++ __nvcc_device_query bin2c nvprune; do \

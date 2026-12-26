@@ -88,9 +88,9 @@ The CUDA tools need the same treatment, and this is the subtle part:
   the image each of those is renamed to `<name>.real` and the name `nvcc` calls is the
   stub. Miss one and that stage is started by plain `exec` and lands on the host loader.
 
-Covered names: `gcc cc cpp g++ c++ as ld ar ranlib nm strip objcopy readelf cc1 cc1plus
-collect2` (plus `-12` variants), `nvcc nvdisasm cuobjdump`, and — renamed in place —
-`nvcc ptxas nvlink fatbinary cudafe++ __nvcc_device_query bin2c nvprune` in `bin`, and
+Covered names: `bash gcc cc cpp g++ c++ as ld ar ranlib nm strip objcopy readelf cc1
+cc1plus collect2` (plus `-12` variants), `nvcc nvdisasm cuobjdump`, and — renamed in place
+— `nvcc ptxas nvlink fatbinary cudafe++ __nvcc_device_query bin2c nvprune` in `bin`, and
 `cicc` in `nvvm/bin`.
 
 ## Build and fetch
@@ -132,8 +132,28 @@ COLABFOLD_SANDBOX=/path/to/colabfold-toolchain.sandbox \
 `colabfold-exec.sh` puts the rootfs's libraries first and the host's driver directories
 (`/usr/lib64`, `/usr/local/nvidia/lib64`, overridable with `COLABFOLD_HOST_LIB_PATH`)
 last: `libcuda.so.1` must come from the host because it is part of the driver, and a host
-library loaded by a newer rootfs loader is the safe direction. `LD_LIBRARY_PATH` is
-exported too, so nvcc's own children and `curl`/`gzip` see the same search path.
+library loaded by a newer rootfs loader is the safe direction.
+
+Two things it deliberately does **not** do, and both matter:
+
+* The rootfs's `usr/bin` is **not** on `PATH`. `build.sh` calls `sha256sum`, `sed`, `sort`,
+  `cut`, `cat` constantly; a rootfs binary invoked by plain exec is loaded by the host
+  loader and dies, so those utilities must keep coming from the host. Only stub
+  directories are put on `PATH` — `opt/cc-relay` and the CUDA `bin` — because every name
+  in them is a script that re-enters the rootfs loader. `bash` is one of those stubs, so
+  anything that re-invokes the shell by name gets the pinned 5.1 rather than the host's.
+* `LD_LIBRARY_PATH` is **not** exported. It would apply to every child, including host
+  programs such as the driver query, `curl` and `gzip`, and pointing those at a newer
+  libc than their own loader is a crash. Rootfs programs get their libraries from the
+  loader's `--library-path`; rootfs children get there through the stubs.
+
+A command that contains a slash is treated as a path and started through the rootfs
+loader, which is how a binary *built by* this toolchain has to be run:
+
+```sh
+COLABFOLD_SANDBOX=/path/to/colabfold-toolchain.sandbox \
+  /path/to/colabfold-exec.sh ./cf-af2 --a3m=fixtures/5caj-a.a3m --weights=$W --out=A.pdb
+```
 
 If `apptainer`/`singularity` is available and permitted at the site,
 `apptainer build --fakeroot --sandbox <dir> docker-archive:colabfold-toolchain.tar`

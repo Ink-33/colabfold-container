@@ -15,23 +15,38 @@
 # started by plain exec is loaded by the loader named in its PT_INTERP, which is the
 # *host's* /lib64/ld-linux-x86-64.so.2. On a host with an older glibc, a compiler driver
 # starting cc1 therefore dies with "GLIBC_2.3x not found". That is what the image's
-# cc-relay stubs are for; this script only has to point the loader and the paths at the
-# rootfs, and let the stubs take over from there.
+# cc-relay stubs are for; this script only has to point the loader at the rootfs and put
+# the stubs first on PATH.
+#
+# What is deliberately NOT done here
+# ----------------------------------
+# * The rootfs's /usr/bin is not put on PATH. Utilities like sha256sum/sed/sort must keep
+#   coming from the host: a rootfs binary invoked by plain exec would be loaded by the
+#   host loader and crash, and build scripts call those utilities constantly. Only the
+#   relay directory and the CUDA directory go on PATH — both are stubs, not binaries.
+# * LD_LIBRARY_PATH is not exported. It would apply to *every* child, including host
+#   programs (the driver query, curl, gzip), which must keep the host's libc. Programs
+#   from the rootfs get their libraries from the loader's --library-path instead.
 #
 # Usage
 # -----
 #   COLABFOLD_SANDBOX=/path/to/rootfs ./colabfold-exec.sh bash
 #   COLABFOLD_SANDBOX=/path/to/rootfs ./colabfold-exec.sh nvcc --version
 #   COLABFOLD_SANDBOX=/path/to/rootfs ./colabfold-exec.sh bash build.sh af2 --archs="70"
+#   COLABFOLD_SANDBOX=/path/to/rootfs ./colabfold-exec.sh ./cf-af2 --a3m=... --out=a.pdb
 #   COLABFOLD_SANDBOX=/path/to/rootfs ./colabfold-exec.sh info
+#
+# A command containing a slash is a path to a binary that may live outside the rootfs
+# (a freshly built cf-af2, say); it is started through the rootfs loader, which is the
+# point of this script.
 #
 # Environment
 #   COLABFOLD_SANDBOX          rootfs directory (or set SB below)
 #   COLABFOLD_HOST_LIB_PATH    extra library directories searched *after* the rootfs's
 #                              own, default /usr/lib64:/usr/local/nvidia/lib64 — this is
 #                              how the GPU driver's libcuda.so.1 is reached. A host
-#                              library under a newer loader is the safe direction: the
-#                              rootfs loader is newer than the driver's glibc.
+#                              library under a newer rootfs loader is the safe direction:
+#                              the rootfs loader is newer than the driver's glibc.
 #
 # Kept bash-3-compatible on purpose (no negative array subscripts, no mapfile): this
 # script itself runs under whatever the host provides, which may be old.
@@ -79,10 +94,9 @@ done
 IFS=$old_ifs
 
 export CUDA_HOME=$SB/usr/local/cuda
-export PATH="$SB/opt/cc-relay:$SB/usr/local/cuda/bin:$SB/usr/bin:$SB/bin:$PATH"
-# Children (nvcc's sub-tools, curl, gzip) get the same search path through the
-# environment, since only the initial load sees --library-path.
-export LD_LIBRARY_PATH="$libpath${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Only stub directories: every name here resolves to a script that re-enters the rootfs
+# loader, so the PATH order cannot put a rootfs binary in front of a host program.
+export PATH="$SB/opt/cc-relay:$SB/usr/local/cuda/bin:$PATH"
 
 if [ $# -eq 0 ]; then
   echo "usage: $0 <command> [args...]   (COLABFOLD_SANDBOX=$SB)" >&2
@@ -91,14 +105,24 @@ fi
 
 if [ "$1" = info ]; then
   exec "$LD" --library-path "$libpath" "$SB/usr/bin/bash" -c '
-    echo "rootfs:   '"$SB"'"
-    echo "bash:     $(bash --version | head -1)"
-    echo "nvcc:     $(nvcc --version | tail -1)"
-    echo "gcc:      $(gcc --version | head -1)"
-    echo "g++:      $(g++ --version | head -1)"
-    echo "cuobjdump:$(cuobjdump --version | tail -1)"
+    echo "rootfs:    '"$SB"'"
+    echo "bash:      $(bash --version | head -1)"
+    echo "nvcc:      $(nvcc --version | tail -1)"
+    echo "gcc:       $(gcc --version | head -1)"
+    echo "g++:       $(g++ --version | head -1)"
+    echo "cuobjdump: $(cuobjdump --version | tail -1)"
   '
 fi
+
+# A path (relative or absolute) is started through the rootfs loader as it is: that is how
+# a binary built *by* this toolchain has to be run.
+case $1 in
+  */*)
+    cmd=$1
+    shift
+    exec "$LD" --library-path "$libpath" "$cmd" "$@"
+    ;;
+esac
 
 # A tool the relay covers is called through its stub, which finds the rootfs and the
 # loader on its own (and adds --sysroot for the compilers).
