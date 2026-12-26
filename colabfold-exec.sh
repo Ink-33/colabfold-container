@@ -72,8 +72,11 @@ add_lib() {
 }
 
 # The rootfs's own libraries first, in the order the binaries were linked against.
+# targets/<arch>/lib is where current CUDA packages put everything, including the
+# libcupti.so a --profile binary dlopens at run time; lib64 is the older name for it.
 for d in \
     "$SB/usr/local/cuda/lib64" \
+    "$SB/usr/local/cuda/targets/x86_64-linux/lib" \
     "$SB/usr/local/cuda/extras/CUPTI/lib64" \
     "$SB/usr/lib/x86_64-linux-gnu" \
     "$SB/lib/x86_64-linux-gnu" \

@@ -141,12 +141,39 @@ RUN set -eux; \
     rm -f /tmp/predef.txt
 
 # ---------------------------------------------------------------------------
+# CUPTI, in the layout the build script probes for.
+#
+# build.sh finds CUPTI by testing <toolkit>/extras/CUPTI/include/cupti.h — the layout the
+# runfile installer produces. Current OCI packages install CUPTI under targets/<arch>/
+# instead and leave extras/CUPTI/ holding samples only, so the probe fails and the
+# profiler is compiled out silently: the binary still runs, it just has no --profile.
+# That is a loss nobody notices until timings can no longer be attributed, so the two
+# directories are linked into the probed place here and asserted below.
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    ln -sfn ../../targets/x86_64-linux/include "$CUDA_HOME/extras/CUPTI/include"; \
+    ln -sfn ../../targets/x86_64-linux/lib "$CUDA_HOME/extras/CUPTI/lib64"; \
+    test -f "$CUDA_HOME/extras/CUPTI/include/cupti.h"; \
+    test -e "$CUDA_HOME/extras/CUPTI/lib64/libcupti.so.12"; \
+    ls -l "$CUDA_HOME/extras/CUPTI/include" "$CUDA_HOME/extras/CUPTI/lib64"
+
+# ---------------------------------------------------------------------------
+# Self-check: what a profiled binary needs — the header compiles, the library loads.
+# ---------------------------------------------------------------------------
+COPY selftest /opt/selftest
+
+RUN set -eux; \
+    cd /tmp; \
+    /opt/cc-relay/nvcc -O2 -std=c++17 -arch=sm_70 \
+        -I"$CUDA_HOME/extras/CUPTI/include" /opt/selftest/cupti_probe.cu -o /tmp/cupti_probe; \
+    /tmp/cupti_probe; \
+    rm -f /tmp/cupti_probe
+
+# ---------------------------------------------------------------------------
 # Self-check: compile through the relay, then load the result in a separate process.
 # Compiling proves the driver found cc1/as/ld/crt in the rootfs; loading proves the
 # artifact matches the rootfs's libc rather than the host's.
 # ---------------------------------------------------------------------------
-COPY selftest /opt/selftest
-
 RUN set -eux; \
     cd /tmp; \
     /opt/cc-relay/gcc -O2 -fPIC -shared /opt/selftest/probe.c -o /tmp/libprobe.so; \

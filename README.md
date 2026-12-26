@@ -248,6 +248,43 @@ was written by a classic image store (plain `<id>/layer.tar`) or by a containerd
 one (already-compressed `blobs/sha256/...`) — and it applies the OCI whiteouts, so the tree
 it produces is the image's, not a union of leftovers.
 
+## Pitfalls this image is built around
+
+Four failures that anyone driving a container rootfs from a host loader will meet. Each one
+is silent: the tree looks complete, and something works slightly less than it should.
+
+**1. Absolute symlinks point at the host.** An image is built to *be* `/`, so it carries
+`usr/lib64/ld-linux-x86-64.so.2 -> /lib/x86_64-linux-gnu/…`, `usr/local/cuda ->
+/etc/alternatives/cuda` and similar. Used as a directory those resolve against the host:
+the loader dangles, `nvcc` lands somewhere that does not exist. Rebase them to relative
+(`scripts/rebase_symlinks.sh`), which leaves the semantics unchanged when the tree *is* the
+root.
+
+**2. A relay stub's `PATH` leaks into the programs it starts.** The stub must put its own
+directories first so a compiler finds its subprograms — but if it also puts the rootfs's
+`usr/bin` on `PATH`, then every utility the started program runs (`sed`, `sha256sum`,
+`readlink`) is a rootfs binary, started by plain `exec`, and therefore dead on the host
+loader (`GLIBC_2.3x not found`). Only stub directories belong on that `PATH`; ordinary
+utilities have to come from the host.
+
+**3. Two compiler trees, and glob order picks one.** If the image ends up with two GCC
+releases, `<rootfs>/usr/lib/gcc/*/*/cc1plus` matches whichever sorts first — and nvcc asks
+the host compiler which version it is, then compiles to *that* version's builtin table. A
+`cc1plus` from the 11 tree under a 12 driver moved the CUDA front end back a release and
+made `<immintrin.h>` fail on `_Float16`. Pin the release explicitly and assert it in CI
+(`__GNUC__`, and which `cc1plus` the stub resolves).
+
+**4. CUPTI, in the layout the build probes for.** NVIDIA's OCI packages install CUPTI
+under `targets/<arch>/{include,lib}`; the runfile installer, and colabfold-cuda's probe,
+expect `extras/CUPTI/include/cupti.h`. When the probe misses, the profiler is compiled out
+with no error — the binary runs, it just has no `--profile`, and timings stop being
+attributable. The image links the two directories into the probed location, and CI both
+compiles `#include <cupti.h>` and loads `libcupti.so.12`.
+
+A related measurement note, in [MEASUREMENT.md](MEASUREMENT.md): `cf-af2` is **not**
+byte-reproducible — two builds of one tree differ in the binary, and even the SASS line
+count moves. The criterion that means something is that the *outputs* are identical.
+
 `build.sh` reads no environment variable, so it cannot be pointed at the toolchain by
 accident: the only way a build uses this toolchain is being *run* by it.
 

@@ -54,6 +54,7 @@ if [ ! -x "$ld" ]; then
 fi
 
 libpath="$root/usr/local/cuda/lib64"
+libpath="$libpath:$root/usr/local/cuda/targets/x86_64-linux/lib"
 libpath="$libpath:$root/usr/local/cuda/extras/CUPTI/lib64"
 libpath="$libpath:$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu"
 libpath="$libpath:$root/usr/lib:$root/lib"
