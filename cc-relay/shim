@@ -41,8 +41,19 @@ name=${0##*/}
 # directory the archive was extracted into. Walking up (instead of counting ".."
 # components) lets the same file serve from /opt/cc-relay/ and from
 # <rootfs>/usr/local/cuda/bin/.
+#
+# A loader alone does not identify the root. Once the tree's symlinks are rebased,
+# <rootfs>/usr/lib64/ld-linux-x86-64.so.2 resolves to <rootfs>/lib/x86_64-linux-gnu/...,
+# so <rootfs>/usr "has a loader" too — and stopping there makes every path one level too
+# deep (/usr/opt/cc-relay, /usr/usr/lib). The failure is silent and nasty: the stub still
+# runs, but the directory it puts first on PATH does not exist, so nvcc finds whatever
+# `gcc` the *host* provides and compiles to that release's builtin table. A root has /etc.
 root=$here
-while [ "$root" != "/" ] && [ ! -x "$root/lib64/ld-linux-x86-64.so.2" ]; do
+while [ "$root" != "/" ]; do
+  if [ -x "$root/lib64/ld-linux-x86-64.so.2" ] &&
+     { [ -f "$root/etc/os-release" ] || [ -d "$root/etc/ld.so.conf.d" ]; }; then
+    break
+  fi
   root=${root%/*}
   [ -n "$root" ] || root=/
 done
