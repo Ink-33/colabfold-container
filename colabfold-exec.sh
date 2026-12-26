@@ -128,12 +128,21 @@ case $1 in
 esac
 
 # A tool the relay covers is called through its stub, which finds the rootfs and the
-# loader on its own (and adds --sysroot for the compilers).
-for d in "$SB/opt/cc-relay" "$SB/usr/local/cuda/bin"; do
+# loader on its own (and adds --sysroot for the compilers). Stubs are shell scripts, so
+# they are started normally; anything else in the toolkit is a real binary and has to go
+# through the rootfs loader like every other rootfs binary.
+for d in "$SB/opt/cc-relay"; do
   if [ -x "$d/$1" ]; then
     cmd=$d/$1
     shift
     exec "$cmd" "$@"
+  fi
+done
+for d in "$SB/usr/local/cuda/bin" "$SB/usr/local/cuda/nvvm/bin"; do
+  if [ -x "$d/$1" ]; then
+    cmd=$d/$1
+    shift
+    exec "$LD" --library-path "$libpath" "$cmd" "$@"
   fi
 done
 
