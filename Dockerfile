@@ -128,6 +128,21 @@ RUN set -eux; \
     rm -f /tmp/v-*.txt
 
 # ---------------------------------------------------------------------------
+# Self-check: the relay resolves *one* compiler tree. A second installed gcc release is
+# enough to break the pairing silently — the driver reports 12, cc1plus comes from the 11
+# tree, nvcc derives --gnu_version=110400 from it and then rejects <immintrin.h> on
+# `_Float16`. So the assertion is on what nvcc concludes, not on which packages exist.
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    /opt/cc-relay/gcc -dM -E -x c++ /dev/null > /tmp/predef.txt; \
+    grep -q '__GNUC__ 12' /tmp/predef.txt \
+      || { echo "cc1plus is not from the pinned gcc tree"; exit 1; }; \
+    /opt/cc-relay/nvcc -arch=sm_70 -dryrun -c /opt/selftest/kernel.cu \
+      | grep -oE -- '--gnu_version=[0-9]+' | sort -u | tee /tmp/gnuver.txt; \
+    grep -q -- '--gnu_version=120' /tmp/gnuver.txt; \
+    rm -f /tmp/predef.txt /tmp/gnuver.txt
+
+# ---------------------------------------------------------------------------
 # Self-check: compile through the relay, then load the result in a separate process.
 # Compiling proves the driver found cc1/as/ld/crt in the rootfs; loading proves the
 # artifact matches the rootfs's libc rather than the host's.

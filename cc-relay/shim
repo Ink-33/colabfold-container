@@ -59,10 +59,15 @@ libpath="$libpath:$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu"
 libpath="$libpath:$root/usr/lib:$root/lib"
 
 # gcc's own private directory: crtbegin.o, libgcc.a and the cc1/cc1plus of that one
-# release. Pinned to 12 when present, so two installed gcc releases cannot make the
-# toolchain depend on glob order.
+# release. Pinned to 12 first, so a second installed release cannot make the toolchain
+# depend on glob order. This matters more than it looks: nvcc asks the host compiler what
+# version it is and then compiles to *that* version's builtin table, so a cc1plus from the
+# wrong tree silently moves the whole device front end back a release — measured: a
+# cc1plus from an 11 tree under a 12 driver gave "--gnu_version=110400", and the CUDA front
+# end then rejected `<immintrin.h>` on `_Float16`.
+GCC_SERIES=12
 gcclib=""
-for d in "$root/usr/lib/gcc/x86_64-linux-gnu/12" "$root"/usr/lib/gcc/*/*/; do
+for d in "$root/usr/lib/gcc/x86_64-linux-gnu/$GCC_SERIES" "$root"/usr/lib/gcc/*/*/; do
   if [ -d "$d" ]; then gcclib=${d%/}; gcclib=$gcclib/; break; fi
 done
 
@@ -75,6 +80,8 @@ for cand in \
     "$here/$name.real" \
     "$root/usr/local/cuda/bin/$name.real" \
     "$root/usr/local/cuda/nvvm/bin/$name.real" \
+    "$root/usr/libexec/gcc/x86_64-linux-gnu/$GCC_SERIES/$name" \
+    "$root/usr/lib/gcc/x86_64-linux-gnu/$GCC_SERIES/$name" \
     "$root/usr/libexec/gcc/"*/*/"$name" \
     "$root/usr/lib/gcc/"*/*/"$name" \
     "$root/usr/bin/$name" \
@@ -91,7 +98,13 @@ fi
 
 # Children must come back here, not to the rootfs's own as/ld/cc1: those would be
 # started by plain exec and land on the host loader again.
-PATH="$here:$root/opt/cc-relay:$root/usr/local/cuda/bin:$root/usr/bin:$root/bin:/usr/bin:/bin"
+#
+# Note what is deliberately absent: the rootfs's usr/bin and bin. This PATH is inherited
+# by the *program* this stub starts — a shell, for instance — and every utility that shell
+# then runs would be a rootfs binary started by plain exec: Ubuntu's readlink under the
+# host's glibc dies with "GLIBC_2.3x not found", which is how this was found. Only stub
+# directories go first; ordinary utilities have to come from the host.
+PATH="$here:$root/opt/cc-relay:$root/usr/local/cuda/bin:/usr/bin:/bin"
 COMPILER_PATH="$here"
 LIBRARY_PATH="${gcclib}$root/usr/lib/x86_64-linux-gnu:$root/usr/lib:$root/usr/local/cuda/lib64"
 export PATH COMPILER_PATH LIBRARY_PATH
