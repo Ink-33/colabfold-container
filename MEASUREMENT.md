@@ -156,3 +156,46 @@ RESULT
 
 A reader with this file and the artifacts should be able to reconstruct the build, re-run
 the fold, and get the same structure — or explain precisely why not.
+
+---
+
+## Delivery state: what a sandbox carries with it
+
+The pinned building environment is an image published by this repository's CI, unpacked
+into a plain directory at the site that uses it. Everything below is what makes a number
+produced inside it attributable; a copy of this block belongs next to every deployed
+sandbox.
+
+| | |
+|---|---|
+| image archive | `colabfold-toolchain.tar.gz`, 4,231,829,264 bytes |
+| artifact | `colabfold-toolchain`, id `17917536326` |
+| archive sha256 | `50a07edaf5f87313b7986811f3bf12fab79975dbbe7d2f194240b7c867281f37` |
+| artifact expiry | 2027-03-26 — after that, rebuild from the commit in the run summary |
+| unpacked rootfs | 7.6 GB |
+| toolchain | bash 5.1.16, nvcc 12.4 (V12.4.131), gcc/g++ 12.3.0, glibc 2.35 |
+
+What was proven before it was declared usable, and how:
+
+* **Toolchain self-check, 8/8**, run *inside* the unpacked rootfs: pinned versions;
+  `<immintrin.h>` + `std::to_chars(float)` + `copy_file_range` + the glibc version,
+  compiled and run; `cc1plus` resolving from the pinned gcc tree with `__GNUC__ 12`;
+  rootfs utilities *not* reachable from the relay's `PATH`; relay compile + `dlopen`; an
+  `sm_70` CUDA build with the ports' link line; CUPTI header and library.
+* **`--profile` works inside the sandbox**: `CUPTI: header included, library loaded,
+  version 22`, and a sandbox-built binary prints the kernel table
+  (`GPU kernel time 286.5 ms over a 299.9 ms span (96% busy)`).
+* **Output parity**: the host-built and the sandbox-built `cf-af2` produce byte-identical
+  results on both fixtures — A `62b573543db1e0297f9aaabece430e4b`,
+  B `59453fe5c4d570bdf81f5be622645c1e`. `cf-af2` itself is **not** byte-reproducible
+  (different binary, different SASS line count); the criterion is the output, never the
+  binary.
+* **Timing comparability**: same tree, same fixture, same node, interleaved, two rounds —
+  GPU kernel time differs by **+0.0% / −0.0%**, the top kernel by **0.0%**, inside the
+  canary's own ±5%. Elapsed time differed by +20% in round 1 (cold start) and −0.8% in
+  round 2, which is why the quantity quoted is the profiled kernel time, not elapsed time.
+
+**Usage boundary.** A pinned environment is one ruler. Work that starts from here on runs
+in the sandbox; work already in flight finishes in the environment it was measured in.
+Switching a series midway replaces the ruler, and every number collected before the switch
+then needs a footnote — so the switch happens between series, never inside one.
