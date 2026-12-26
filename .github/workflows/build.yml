@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  # contents: write is for publishing the release assets (the archive is fetched from
-  # there, not from the API); packages: write for the ghcr copy.
-  contents: write
+  contents: read
+  # listing this run's own artifacts (for the metadata block below) needs actions: read
+  actions: read
   packages: write
 
 env:
@@ -21,8 +21,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     # A CUDA *devel* base is a multi-GB image: pull, build, a rootfs copy in the
-    # sandbox self-test, and a gzip -9 of the archive. Generous on purpose — the
-    # default 6 h of a job is far away, but a 60-min default would be too tight.
+    # sandbox self-test, and a gzip -9 of the archive. Generous on purpose.
     timeout-minutes: 300
     steps:
       - name: Free disk space
@@ -84,8 +83,7 @@ jobs:
             "$SIZE" "$(awk -v s="$SIZE" 'BEGIN{print s/1073741824}')" | tee image-size.txt
 
       # --- self-check 1: the pinned versions, in the image's own shell ------------------
-      # The output is also kept: it goes into the release notes, because "which build is
-      # this sandbox" has to be answerable from the release page alone.
+      # The output is kept in a file so the metadata step can quote it verbatim.
       - name: Self-check — versions
         run: |
           IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
@@ -106,7 +104,7 @@ jobs:
       # This is the mode an unpacked rootfs is used in: no container runtime, tools
       # started by the rootfs loader. A tool that does not come back through the relay
       # dies here with a GLIBC version error.
-      - name: Self-check — relay compile/dlopen and a CUDA build, loader-direct
+      - name: Self-check — relay, pairing and C-library, loader-direct
         run: |
           IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
           docker run --rm --entrypoint bash "$IMAGE" /opt/selftest/sandbox_selftest.sh
@@ -122,65 +120,80 @@ jobs:
           sha256sum colabfold-toolchain.tar.gz | tee colabfold-toolchain.tar.gz.sha256
           df -h / | tail -1
 
-      # A release asset may not exceed 2 GiB, and this archive is ~4 GB, so it is published
-      # as parts. `--suffix-length=1` keeps the names sortable (x0 x1 x2) so that the
-      # receiving side can reassemble with a plain `cat`; the parts are verified here by
-      # reassembling and comparing, which is the only way to know the split was lossless.
-      - name: Slice the archive into release-sized parts
-        run: |
-          split -b 1400M -d --suffix-length=1 colabfold-toolchain.tar.gz colabfold-toolchain.tar.gz.x
-          ls -l colabfold-toolchain.tar.gz.x*
-          echo "PARTS=$(ls colabfold-toolchain.tar.gz.x* | wc -l)" >> "$GITHUB_ENV"
-          sha256sum colabfold-toolchain.tar.gz.x* > parts.sha256
-          cat parts.sha256
-          echo "--- reassembly check ---"
-          cat colabfold-toolchain.tar.gz.x* | cmp - colabfold-toolchain.tar.gz && echo "reassembly OK"
-
-      # Tag includes the run number: a rebuild of the same commit must not land on an
-      # existing tag, and "which build produced this sandbox" must stay answerable.
-      - name: Publish release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          SHORT=$(echo "${{ github.sha }}" | cut -c1-7)
-          TAG="img-$(date -u +%Y%m%d)-${SHORT}-b${{ github.run_number }}"
-          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          {
-            echo "Pinned build toolchain for colabfold-cuda, shipped as a rootfs."
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| commit | \`${{ github.sha }}\` |"
-            echo "| run | ${{ github.run_id }} (#${{ github.run_number }}) |"
-            echo "| built (UTC) | $(date -u +%Y-%m-%dT%H:%M:%SZ) |"
-            echo "| archive | colabfold-toolchain.tar.gz, $(stat -c%s colabfold-toolchain.tar.gz) bytes, $PARTS part(s) |"
-            echo "| uncompressed image | $UNCOMPRESSED_BYTES bytes |"
-            echo
-            echo "Fetch and verify: see README.md (parts, aria2c, reassembly, sha256)."
-            echo
-            echo "Toolchain:"
-            echo
-            echo '```'
-            cat toolchain-versions.txt
-            echo '```'
-          } > release-notes.md
-          cat release-notes.md
-          gh release create "$TAG" --title "colabfold toolchain $TAG" \
-            --notes-file release-notes.md --target "${{ github.sha }}"
-          gh release upload "$TAG" \
-            colabfold-toolchain.tar.gz.x* \
-            parts.sha256 \
-            colabfold-toolchain.tar.gz.sha256
-          gh release view "$TAG" --json url,assets \
-            --jq '.url, (.assets[] | "\(.name) \(.size)")'
-
-      # The artifact is the backup path: one file, no reassembly. Retained as before.
+      # One file, no reassembly on the receiving side. 90 days is the maximum this can be
+      # kept: the artifact is the only copy of this exact toolchain, so its identity has
+      # to be recorded here and in the step summary.
       - name: Upload tarball as artifact
+        id: upload
         uses: actions/upload-artifact@v4
         with:
           name: colabfold-toolchain
           path: |
             colabfold-toolchain.tar.gz
             colabfold-toolchain.tar.gz.sha256
-          retention-days: 7
+          retention-days: 90
+          compression-level: 0
+
+      # What a later consumer needs in order to say *which* build this sandbox is, and to
+      # know when it will disappear. Written to the step summary (survives the log) and to
+      # image-meta.txt, which is the file to keep next to a deployed sandbox.
+      - name: Artifact metadata
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARTIFACTS=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts")
+          ID=$(echo "$ARTIFACTS" | jq -r '.artifacts[] | select(.name=="colabfold-toolchain") | .id' | head -1)
+          SIZE=$(echo "$ARTIFACTS" | jq -r '.artifacts[] | select(.name=="colabfold-toolchain") | .size_in_bytes' | head -1)
+          EXPIRES=$(echo "$ARTIFACTS" | jq -r '.artifacts[] | select(.name=="colabfold-toolchain") | .expires_at' | head -1)
+          SHA=$(cut -d' ' -f1 colabfold-toolchain.tar.gz.sha256)
+          IMG=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
+          DIGEST=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMG" 2>/dev/null || true)
+          [ -n "$DIGEST" ] || DIGEST=unknown
+
+          {
+            echo "| | |"
+            echo "|---|---|"
+            echo "| commit | \`${{ github.sha }}\` |"
+            echo "| run | \`${{ github.run_id }}\` (#${{ github.run_number }}) |"
+            echo "| built (UTC) | $(date -u +%Y-%m-%dT%H:%M:%SZ) |"
+            echo "| artifact | \`colabfold-toolchain\` id=\`$ID\`, $SIZE bytes |"
+            echo "| retention | expires $EXPIRES (90 days) |"
+            echo "| archive sha256 | \`$SHA\` |"
+            echo "| uncompressed image | $UNCOMPRESSED_BYTES bytes |"
+            echo "| ghcr | \`$DIGEST\` |"
+            echo
+            echo "Fetch it with \`scripts/fetch_image.sh\` (see README.md)."
+            echo
+            echo '```'
+            cat toolchain-versions.txt
+            echo '```'
+          } > artifact-summary.md
+          cat artifact-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+          {
+            echo "commit=${{ github.sha }}"
+            echo "run=${{ github.run_id }}"
+            echo "run_number=${{ github.run_number }}"
+            echo "artifact_name=colabfold-toolchain"
+            echo "artifact_id=$ID"
+            echo "artifact_bytes=$SIZE"
+            echo "artifact_expires_at=$EXPIRES"
+            echo "archive_sha256=$SHA"
+            echo "uncompressed_bytes=$UNCOMPRESSED_BYTES"
+            echo "image=$DIGEST"
+            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "toolchain:"
+            sed 's/^/  /' toolchain-versions.txt
+          } > image-meta.txt
+          echo "::notice title=artifact::id=$ID expires=$EXPIRES sha256=$SHA size=$SIZE"
+          cat image-meta.txt
+
+      # image-meta.txt is the small file worth keeping; it is attached to the run so it
+      # survives the log without shipping the archive again.
+      - name: Upload metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: colabfold-toolchain-meta
+          path: image-meta.txt
+          retention-days: 90
           compression-level: 0

@@ -120,66 +120,63 @@ cc1plus collect2` (plus `-12` variants), `nvcc nvdisasm cuobjdump`, and — rena
 
 ## Build and fetch
 
-CI builds the image on every push to `main`, runs the self-checks, and publishes the
-archive as a **release**:
+CI builds the image on every push to `main`, runs the self-checks, and keeps the archive as
+a workflow **artifact** — one file, no reassembly:
 
 ```
 .github/workflows/build.yml
   free disk space → buildx build → push to ghcr.io → self-checks
-  → docker save | gzip -9 → split into parts → release assets
-  → artifact (backup, one file, 7 days)
+  → docker save | gzip -9 → artifact (90 days) + image-meta.txt
 ```
 
-The release tag is `img-<YYYYMMDD>-<commit>-b<run>`, and its notes carry the commit, the
-run, the build time, both sizes and the toolchain version lines — so a sandbox's origin
-can be established from the release page alone. Each build gets its own tag; a rebuild
-never overwrites an older one.
-
 The archive is `colabfold-toolchain.tar.gz`, about 4 GB: a docker-archive whose layers are
-already compressed, so the gzip on top buys nothing but a single file. Since a release
-asset may not exceed 2 GiB, it is published in parts, with checksums for each part and for
-the whole archive.
+already compressed, so the gzip on top buys nothing but a single file.
+
+Two things are recorded because this artifact is the only copy of that exact toolchain:
+
+* a **step summary** on the run (commit, run, build time, artifact id, size, expiry,
+  archive sha256, uncompressed size, ghcr digest, version lines), which outlives the log;
+* **`image-meta.txt`** — the same facts as `key=value`, also uploaded as its own small
+  artifact named `colabfold-toolchain-meta`. Keep that file next to a deployed sandbox: it
+  is how a later reader answers "which build is this, and can it still be fetched".
+
+Retention is **90 days**, the maximum GitHub allows. Past that the artifact is gone and the
+toolchain has to be rebuilt from the commit in the summary.
 
 ### Fetch it
 
-Pick a release (the newest `img-*` tag), then:
+The download endpoint needs a token and answers with a short-lived *signed* URL in a
+redirect. The signed URL itself is not authenticated, which is what makes a
+multi-connection, resumable fetch possible at all:
 
-```sh
-TAG=img-YYYYMMDD-<commit>-b<run>          # or: gh release list -R <owner>/<repo>
-BASE=https://github.com/<owner>/<repo>/releases/download/$TAG
-mkdir -p /tmp/colabfold-image && cd /tmp/colabfold-image
-
-# the asset list this release actually has
-: > urls.txt
-for f in $(gh release view "$TAG" -R <owner>/<repo> --json assets --jq '.assets[].name'); do
-  echo "$BASE/$f" >> urls.txt
-done
-cat urls.txt
-
-# fetch every asset (parts + both .sha256 files), resumable, 16 connections each
-aria2c -x16 -s16 -c -i urls.txt
-
-# each part, then the whole archive
-sha256sum -c parts.sha256
-cat colabfold-toolchain.tar.gz.x* > colabfold-toolchain.tar.gz
-sha256sum -c colabfold-toolchain.tar.gz.sha256
+```
+token → GET .../artifacts/<id>/zip (302) → Location: <blob URL with sig=…>
+      → aria2c -x16 -s16 -c <that URL>
 ```
 
-Do not skip the two `sha256sum -c` lines: a resumed download that picked up the wrong
-offset, or a part that arrived short, is otherwise invisible until extraction fails.
-
-Then move it, check it on the receiving side, and drop the local copies:
+`scripts/fetch_image.sh` does exactly that, and nothing else with the token: it is used for
+one header-only request, never written anywhere.
 
 ```sh
-rsync -avP colabfold-toolchain.tar.gz <host>:<somewhere>/transfer/
-# on the receiving side:
-sha256sum -c colabfold-toolchain.tar.gz.sha256
-rm -rf /tmp/colabfold-image              # nothing large stays on the fetching machine
+scripts/fetch_image.sh --out-dir /tmp/colabfold-image
+#   --repo OWNER/REPO   --artifact NAME   --run-id ID   --sha256 HEX   --keep-zip
 ```
 
-Keep the `.sha256` files and a short note of the tag and sizes; those are the only small
-artifacts worth keeping. The workflow's artifact holds the same single archive as a backup
-path (no reassembly needed) and expires after 7 days.
+It prints the artifact id, size, expiry and commit; prints the resolved URL **redacted**
+(host, and whether it carries a `sig=` parameter) because a full signed URL is a bearer
+credential for about a minute; downloads with aria2c; verifies the archive's sha256 against
+the one inside the artifact; and writes `image-meta.txt`.
+
+Then move it, check it again on the receiving side, and drop the local copies:
+
+```sh
+rsync -avP /tmp/colabfold-image/colabfold-toolchain.tar.gz <host>:<somewhere>/transfer/
+# on the receiving side:  sha256sum -c colabfold-toolchain.tar.gz.sha256
+rm -rf /tmp/colabfold-image          # nothing large stays on the fetching machine
+```
+
+Only `image-meta.txt` and the `.sha256` are worth keeping locally: a few hundred bytes that
+identify the toolchain and prove a later download is the same one.
 
 To build locally instead:
 
