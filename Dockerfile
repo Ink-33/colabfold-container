@@ -88,7 +88,7 @@ RUN set -eux; \
     for t in gcc gcc-12 cc cpp cpp-12 g++ g++-12 c++ \
              as ld ar ranlib nm strip objcopy readelf \
              cc1 cc1plus collect2 \
-             nvcc cicc nvdisasm cuobjdump bash; do \
+             bash; do \
       ln -sfn /opt/cc-relay/shim "/opt/cc-relay/$t"; \
     done; \
     for t in nvcc ptxas nvlink fatbinary cudafe++ __nvcc_device_query bin2c nvprune; do \
@@ -110,7 +110,27 @@ RUN set -eux; \
     test -x "$CUDA_HOME/nvvm/bin/cicc.real"; \
     test -L /opt/cc-relay/gcc; \
     ls -l "$CUDA_HOME/bin" | grep -E 'real|->' ; \
-    ls -l /opt/cc-relay/gcc /opt/cc-relay/nvcc "$CUDA_HOME/nvvm/bin/cicc"
+    ls -l /opt/cc-relay/gcc "$CUDA_HOME/bin/nvcc" "$CUDA_HOME/nvvm/bin/cicc"
+
+# ---------------------------------------------------------------------------
+# Self-check: `command -v nvcc` resolves *inside* the toolkit.
+#
+# build.sh infers the toolkit root as `dirname dirname $(command -v nvcc)` and probes for
+# CUPTI relative to it. A convenience stub for nvcc in a directory earlier on PATH moves
+# that inference to the wrong root, CUPTI is then "not found", and the profiler is compiled
+# out without an error — the build still succeeds, because the CUPTI header happens to sit
+# on nvcc's default include path. The tool still works, its stamp just stops saying that
+# profiling is in it. So the CUDA names live only in the toolkit's own directories, and the
+# inference itself is asserted here.
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    nvcc_bin=$(bash -c 'command -v nvcc'); \
+    echo "nvcc resolves to: $nvcc_bin"; \
+    case $nvcc_bin in "$CUDA_HOME"/bin/*) ;; *) echo "nvcc resolves outside the toolkit"; exit 1 ;; esac; \
+    root=$(dirname "$(dirname "$nvcc_bin")"); \
+    echo "toolkit root build.sh would infer: $root"; \
+    test -f "$root/extras/CUPTI/include/cupti.h" \
+      || { echo "build.sh would not find CUPTI under $root"; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Self-check: the versions are the pinned ones, not "whatever it resolved to".
