@@ -120,20 +120,66 @@ cc1plus collect2` (plus `-12` variants), `nvcc nvdisasm cuobjdump`, and — rena
 
 ## Build and fetch
 
-CI builds the image on every push to `main`, runs the self-checks, and uploads the
-archive as an artifact (7-day retention):
+CI builds the image on every push to `main`, runs the self-checks, and publishes the
+archive as a **release**:
 
 ```
 .github/workflows/build.yml
-  free disk space → buildx build → push to ghcr.io → self-checks → docker save | gzip -9
+  free disk space → buildx build → push to ghcr.io → self-checks
+  → docker save | gzip -9 → split into parts → release assets
+  → artifact (backup, one file, 7 days)
 ```
 
-The artifact is `colabfold-toolchain.tar.gz` plus a `.sha256`, about 4 GB: it is a
-docker-archive, and the layers inside it are already compressed, so the gzip on top buys
-nothing but a single file. `scripts/extract_sandbox.sh` handles both layer layouts — plain
-`<id>/layer.tar` from a classic image store and compressed `blobs/sha256/...` from a
-containerd-backed one — by sniffing each layer's magic. Download it from the workflow's
-**Artifacts** section; no registry login is needed.
+The release tag is `img-<YYYYMMDD>-<commit>-b<run>`, and its notes carry the commit, the
+run, the build time, both sizes and the toolchain version lines — so a sandbox's origin
+can be established from the release page alone. Each build gets its own tag; a rebuild
+never overwrites an older one.
+
+The archive is `colabfold-toolchain.tar.gz`, about 4 GB: a docker-archive whose layers are
+already compressed, so the gzip on top buys nothing but a single file. Since a release
+asset may not exceed 2 GiB, it is published in parts, with checksums for each part and for
+the whole archive.
+
+### Fetch it
+
+Pick a release (the newest `img-*` tag), then:
+
+```sh
+TAG=img-YYYYMMDD-<commit>-b<run>          # or: gh release list -R <owner>/<repo>
+BASE=https://github.com/<owner>/<repo>/releases/download/$TAG
+mkdir -p /tmp/colabfold-image && cd /tmp/colabfold-image
+
+# the asset list this release actually has
+: > urls.txt
+for f in $(gh release view "$TAG" -R <owner>/<repo> --json assets --jq '.assets[].name'); do
+  echo "$BASE/$f" >> urls.txt
+done
+cat urls.txt
+
+# fetch every asset (parts + both .sha256 files), resumable, 16 connections each
+aria2c -x16 -s16 -c -i urls.txt
+
+# each part, then the whole archive
+sha256sum -c parts.sha256
+cat colabfold-toolchain.tar.gz.x* > colabfold-toolchain.tar.gz
+sha256sum -c colabfold-toolchain.tar.gz.sha256
+```
+
+Do not skip the two `sha256sum -c` lines: a resumed download that picked up the wrong
+offset, or a part that arrived short, is otherwise invisible until extraction fails.
+
+Then move it, check it on the receiving side, and drop the local copies:
+
+```sh
+rsync -avP colabfold-toolchain.tar.gz <host>:<somewhere>/transfer/
+# on the receiving side:
+sha256sum -c colabfold-toolchain.tar.gz.sha256
+rm -rf /tmp/colabfold-image              # nothing large stays on the fetching machine
+```
+
+Keep the `.sha256` files and a short note of the tag and sizes; those are the only small
+artifacts worth keeping. The workflow's artifact holds the same single archive as a backup
+path (no reassembly needed) and expires after 7 days.
 
 To build locally instead:
 
@@ -147,7 +193,6 @@ docker save colabfold-toolchain:latest | gzip -9 > colabfold-toolchain.tar.gz
 ```sh
 # 1. image archive -> plain rootfs directory (no runtime, no namespaces, no root)
 ./scripts/extract_sandbox.sh colabfold-toolchain.tar.gz /path/to/colabfold-toolchain.sandbox
-
 # 2. ask the toolchain what it is
 COLABFOLD_SANDBOX=/path/to/colabfold-toolchain.sandbox ./colabfold-exec.sh info
 
@@ -186,7 +231,10 @@ COLABFOLD_SANDBOX=/path/to/colabfold-toolchain.sandbox \
 If `apptainer`/`singularity` is available and permitted at the site,
 `apptainer build --fakeroot --sandbox <dir> docker-archive:colabfold-toolchain.tar`
 produces an equivalent rootfs; `scripts/extract_sandbox.sh` is the fallback that needs
-nothing but `tar`.
+nothing but `tar`. It sniffs each layer's magic, so it does not matter whether the archive
+was written by a classic image store (plain `<id>/layer.tar`) or by a containerd-backed
+one (already-compressed `blobs/sha256/...`) — and it applies the OCI whiteouts, so the tree
+it produces is the image's, not a union of leftovers.
 
 `build.sh` reads no environment variable, so it cannot be pointed at the toolchain by
 accident: the only way a build uses this toolchain is being *run* by it.

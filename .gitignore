@@ -1,11 +1,13 @@
 # Archives, images and unpacked rootfs directories are build outputs, never sources.
 *.tar
 *.tar.gz
+*.tar.gz.x*
 *.tgz
 *.tar.zst
 *.tar.xz
 *.sif
 *.sandbox/
+parts.sha256
 
 # Logs and scratch
 *.log

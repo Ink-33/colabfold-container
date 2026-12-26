@@ -8,7 +8,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  # contents: write is for publishing the release assets (the archive is fetched from
+  # there, not from the API); packages: write for the ghcr copy.
+  contents: write
   packages: write
 
 env:
@@ -76,10 +78,14 @@ jobs:
         run: |
           IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
           echo "image: $IMAGE"
-          docker image inspect --format 'uncompressed size: {{.Size}} bytes' "$IMAGE"
-          docker image inspect --format '{{.Size}}' "$IMAGE" | awk '{printf "uncompressed size: %.2f GiB\n", $1/1073741824}'
+          SIZE=$(docker image inspect --format '{{.Size}}' "$IMAGE")
+          echo "UNCOMPRESSED_BYTES=$SIZE" >> "$GITHUB_ENV"
+          printf 'uncompressed: %s bytes (%.2f GiB)\n' \
+            "$SIZE" "$(awk -v s="$SIZE" 'BEGIN{print s/1073741824}')" | tee image-size.txt
 
       # --- self-check 1: the pinned versions, in the image's own shell ------------------
+      # The output is also kept: it goes into the release notes, because "which build is
+      # this sandbox" has to be answerable from the release page alone.
       - name: Self-check — versions
         run: |
           IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
@@ -93,7 +99,8 @@ jobs:
             echo "--- pinned assertions ---"
             bash --version | head -1 | grep -q "version 5\." && echo "bash 5.x OK"
             nvcc --version | grep -q "release 12\.4" && echo "nvcc 12.4 OK"
-          '
+          ' | tee toolchain-versions.txt
+          cat toolchain-versions.txt
 
       # --- self-check 2: the relay, with the rootfs unpacked into a directory ----------
       # This is the mode an unpacked rootfs is used in: no container runtime, tools
@@ -105,6 +112,8 @@ jobs:
           docker run --rm --entrypoint bash "$IMAGE" /opt/selftest/sandbox_selftest.sh
 
       # --- ship it: a docker-archive the receiving side can unpack without a runtime ---
+      # Layers inside a docker-archive are already compressed, so gzip on top buys nothing
+      # but a single file; the size stays ~4 GB.
       - name: Export image tarball
         run: |
           IMAGE=$(echo "${{ steps.meta.outputs.tags }}" | head -1)
@@ -113,6 +122,59 @@ jobs:
           sha256sum colabfold-toolchain.tar.gz | tee colabfold-toolchain.tar.gz.sha256
           df -h / | tail -1
 
+      # A release asset may not exceed 2 GiB, and this archive is ~4 GB, so it is published
+      # as parts. `--suffix-length=1` keeps the names sortable (x0 x1 x2) so that the
+      # receiving side can reassemble with a plain `cat`; the parts are verified here by
+      # reassembling and comparing, which is the only way to know the split was lossless.
+      - name: Slice the archive into release-sized parts
+        run: |
+          split -b 1400M -d --suffix-length=1 colabfold-toolchain.tar.gz colabfold-toolchain.tar.gz.x
+          ls -l colabfold-toolchain.tar.gz.x*
+          echo "PARTS=$(ls colabfold-toolchain.tar.gz.x* | wc -l)" >> "$GITHUB_ENV"
+          sha256sum colabfold-toolchain.tar.gz.x* > parts.sha256
+          cat parts.sha256
+          echo "--- reassembly check ---"
+          cat colabfold-toolchain.tar.gz.x* | cmp - colabfold-toolchain.tar.gz && echo "reassembly OK"
+
+      # Tag includes the run number: a rebuild of the same commit must not land on an
+      # existing tag, and "which build produced this sandbox" must stay answerable.
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT=$(echo "${{ github.sha }}" | cut -c1-7)
+          TAG="img-$(date -u +%Y%m%d)-${SHORT}-b${{ github.run_number }}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          {
+            echo "Pinned build toolchain for colabfold-cuda, shipped as a rootfs."
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| commit | \`${{ github.sha }}\` |"
+            echo "| run | ${{ github.run_id }} (#${{ github.run_number }}) |"
+            echo "| built (UTC) | $(date -u +%Y-%m-%dT%H:%M:%SZ) |"
+            echo "| archive | colabfold-toolchain.tar.gz, $(stat -c%s colabfold-toolchain.tar.gz) bytes, $PARTS part(s) |"
+            echo "| uncompressed image | $UNCOMPRESSED_BYTES bytes |"
+            echo
+            echo "Fetch and verify: see README.md (parts, aria2c, reassembly, sha256)."
+            echo
+            echo "Toolchain:"
+            echo
+            echo '```'
+            cat toolchain-versions.txt
+            echo '```'
+          } > release-notes.md
+          cat release-notes.md
+          gh release create "$TAG" --title "colabfold toolchain $TAG" \
+            --notes-file release-notes.md --target "${{ github.sha }}"
+          gh release upload "$TAG" \
+            colabfold-toolchain.tar.gz.x* \
+            parts.sha256 \
+            colabfold-toolchain.tar.gz.sha256
+          gh release view "$TAG" --json url,assets \
+            --jq '.url, (.assets[] | "\(.name) \(.size)")'
+
+      # The artifact is the backup path: one file, no reassembly. Retained as before.
       - name: Upload tarball as artifact
         uses: actions/upload-artifact@v4
         with:
