@@ -7,7 +7,6 @@
 *.tar.xz
 *.sif
 *.sandbox/
-parts.sha256
 
 # Logs and scratch
 *.log
