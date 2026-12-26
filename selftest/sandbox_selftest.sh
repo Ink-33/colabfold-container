@@ -50,7 +50,7 @@ grep -q 'version 5\.' "$SB/v-bash.txt"
 head -1 "$SB/v-bash2.txt"
 grep -q 'version 5\.' "$SB/v-bash2.txt"
 
-"$SB/opt/cc-relay/nvcc" --version > "$SB/v-nvcc.txt" 2>&1
+"$SB/usr/local/cuda/bin/nvcc" --version > "$SB/v-nvcc.txt" 2>&1
 tail -2 "$SB/v-nvcc.txt"
 grep -q 'release 12\.4' "$SB/v-nvcc.txt"
 
@@ -69,18 +69,18 @@ echo "       rootfs loader (compile = the driver found cc1/as/ld/crt; load = sam
 echo
 echo "=== 5. an actual CUDA build through the relay: nvcc runs cicc/ptxas/fatbinary from"
 echo "       next to itself, which is why those names are stubs in the CUDA bin directory ==="
-"$SB/opt/cc-relay/nvcc" -O1 -std=c++17 -arch=sm_70 --threads 0 \
+"$SB/usr/local/cuda/bin/nvcc" -O1 -std=c++17 -arch=sm_70 --threads 0 \
     -c /opt/selftest/kernel.cu -o "$SB/tmp-kernel.o"
-"$SB/opt/cc-relay/nvcc" -arch=sm_70 "$SB/tmp-kernel.o" -lcublas -lcublasLt -ldl \
+"$SB/usr/local/cuda/bin/nvcc" -arch=sm_70 "$SB/tmp-kernel.o" -lcublas -lcublasLt -ldl \
     -o "$SB/tmp-kernel.bin"
-"$SB/opt/cc-relay/cuobjdump" -sass "$SB/tmp-kernel.bin" > "$SB/tmp-kernel.sass"
+"$SB/usr/local/cuda/bin/cuobjdump" -sass "$SB/tmp-kernel.bin" > "$SB/tmp-kernel.sass"
 grep -m1 'probe_kernel' "$SB/tmp-kernel.sass"
 echo "cuobjdump saw $(grep -c 'probe_kernel' "$SB/tmp-kernel.sass") mention(s) of probe_kernel"
 
 echo
 echo "=== 6. the GCC/toolkit *pairing* and the C library interfaces, in one unit:"
 echo "       <immintrin.h> + std::to_chars(float) + copy_file_range, compiled and run ==="
-"$SB/opt/cc-relay/nvcc" -O2 -std=c++17 -arch=sm_70 /opt/selftest/compat.cu -o "$SB/tmp-compat.bin"
+"$SB/usr/local/cuda/bin/nvcc" -O2 -std=c++17 -arch=sm_70 /opt/selftest/compat.cu -o "$SB/tmp-compat.bin"
 "$LD" --library-path "$ROOTFS_LIBS" "$SB/tmp-compat.bin"
 
 echo

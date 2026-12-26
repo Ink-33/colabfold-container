@@ -184,7 +184,7 @@ COPY selftest /opt/selftest
 
 RUN set -eux; \
     cd /tmp; \
-    /opt/cc-relay/nvcc -O2 -std=c++17 -arch=sm_70 \
+    $CUDA_HOME/bin/nvcc -O2 -std=c++17 -arch=sm_70 \
         -I"$CUDA_HOME/extras/CUPTI/include" /opt/selftest/cupti_probe.cu -o /tmp/cupti_probe; \
     /tmp/cupti_probe; \
     rm -f /tmp/cupti_probe
@@ -210,11 +210,11 @@ RUN set -eux; \
 # ---------------------------------------------------------------------------
 RUN set -eux; \
     cd /tmp; \
-    /opt/cc-relay/nvcc -O1 -std=c++17 -arch=sm_70 --threads 0 \
+    $CUDA_HOME/bin/nvcc -O1 -std=c++17 -arch=sm_70 --threads 0 \
         -c /opt/selftest/kernel.cu -o /tmp/kernel.o; \
-    /opt/cc-relay/nvcc -arch=sm_70 /tmp/kernel.o -lcublas -lcublasLt -ldl \
+    $CUDA_HOME/bin/nvcc -arch=sm_70 /tmp/kernel.o -lcublas -lcublasLt -ldl \
         -o /tmp/kernel.bin; \
-    /opt/cc-relay/cuobjdump -sass /tmp/kernel.bin > /tmp/kernel.sass; \
+    $CUDA_HOME/bin/cuobjdump -sass /tmp/kernel.bin > /tmp/kernel.sass; \
     grep -m1 'probe_kernel' /tmp/kernel.sass; \
     echo "cuobjdump: $(grep -c probe_kernel /tmp/kernel.sass) mention(s) of probe_kernel"; \
     rm -f /tmp/kernel.o /tmp/kernel.bin /tmp/kernel.sass
@@ -240,7 +240,7 @@ RUN set -eux; \
 # runs. That is the assertion — a version table is not.
 # ---------------------------------------------------------------------------
 RUN set -eux; \
-    /opt/cc-relay/nvcc -O2 -std=c++17 -arch=sm_70 /opt/selftest/compat.cu -o /tmp/compat.bin; \
+    $CUDA_HOME/bin/nvcc -O2 -std=c++17 -arch=sm_70 /opt/selftest/compat.cu -o /tmp/compat.bin; \
     /tmp/compat.bin; \
     rm -f /tmp/compat.bin
 
