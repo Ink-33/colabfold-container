@@ -143,6 +143,15 @@ jobs:
         run: |
           ARTIFACTS=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts")
           ID=$(echo "$ARTIFACTS" | jq -r '.artifacts[] | select(.name=="colabfold-toolchain") | .id' | head -1)
+          # The listing can lag the upload and come back empty; a blank id is useless
+          # downstream, so wait for it rather than writing an empty field.
+          for _ in 1 2 3 4 5 6; do
+            [ -n "$ID" ] && break
+            sleep 10
+            ARTIFACTS=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts")
+            ID=$(echo "$ARTIFACTS" | jq -r '.artifacts[] | select(.name=="colabfold-toolchain") | .id' | head -1)
+          done
+          [ -n "$ID" ] || { echo "artifact colabfold-toolchain never appeared in the API" >&2; exit 1; }
           SIZE=$(echo "$ARTIFACTS" | jq -r '.artifacts[] | select(.name=="colabfold-toolchain") | .size_in_bytes' | head -1)
           EXPIRES=$(echo "$ARTIFACTS" | jq -r '.artifacts[] | select(.name=="colabfold-toolchain") | .expires_at' | head -1)
           SHA=$(cut -d' ' -f1 colabfold-toolchain.tar.gz.sha256)
