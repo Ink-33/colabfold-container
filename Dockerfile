@@ -159,6 +159,31 @@ RUN set -eux; \
     echo "cuobjdump: $(grep -c probe_kernel /tmp/kernel.sass) mention(s) of probe_kernel"; \
     rm -f /tmp/kernel.o /tmp/kernel.bin /tmp/kernel.sass
 
+# ---------------------------------------------------------------------------
+# Self-check: the *pair*, not the two versions. nvcc is not one compiler — it runs the
+# installed GCC over the host code and its own front end over the device code — so the two
+# have to agree, and choosing the newest of each does not work. Both directions are real:
+#
+#   * a GCC newer than the toolkit breaks the compile inside a header nobody wrote:
+#     CUDA 12.4 with GCC 12.4 dies in GCC's own avx512bf16vlintrin.h on builtins the CUDA
+#     front end does not know;
+#   * a GCC older than the sources need breaks them: CUDA 12.4 with GCC 9 parses that
+#     header fine and then has no std::to_chars for floating point (GCC 11 brought it).
+#
+# The rule that follows from the first: the GCC must predate the toolkit's release, because
+# nvcc only knows the builtins of the GCC releases that existed when it was built. The
+# distribution's gcc-12 here is 12.3.0 (2023-05), older than this toolkit (2024-02) and
+# inside NVIDIA's support window; and 12.x keeps the same major version as the toolchains
+# these ports are otherwise built with, which matters when comparing results.
+#
+# selftest/compat.cu compiles both halves plus the glibc interfaces in one unit, and then
+# runs. That is the assertion — a version table is not.
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    /opt/cc-relay/nvcc -O2 -std=c++17 -arch=sm_70 /opt/selftest/compat.cu -o /tmp/compat.bin; \
+    /tmp/compat.bin; \
+    rm -f /tmp/compat.bin
+
 # The image's own shell is the one a build gets, so a hang caused by a shell feature that
 # does not exist here is not possible: it is bash 5.1 by construction.
 WORKDIR /work

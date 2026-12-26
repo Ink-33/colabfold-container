@@ -78,7 +78,13 @@ grep -m1 'probe_kernel' "$SB/tmp-kernel.sass"
 echo "cuobjdump saw $(grep -c 'probe_kernel' "$SB/tmp-kernel.sass") mention(s) of probe_kernel"
 
 echo
-echo "=== 6. the same compile when nvcc is reached through PATH, as a build script does ==="
+echo "=== 6. the GCC/toolkit *pairing* and the C library interfaces, in one unit:"
+echo "       <immintrin.h> + std::to_chars(float) + copy_file_range, compiled and run ==="
+"$SB/opt/cc-relay/nvcc" -O2 -std=c++17 -arch=sm_70 /opt/selftest/compat.cu -o "$SB/tmp-compat.bin"
+"$LD" --library-path "$ROOTFS_LIBS" "$SB/tmp-compat.bin"
+
+echo
+echo "=== 7. the same compile when nvcc is reached through PATH, as a build script does ==="
 echo "       (PATH is exactly what colabfold-exec.sh exports: stub directories only) ==="
 PATH="$SB/opt/cc-relay:$SB/usr/local/cuda/bin:/usr/bin:/bin" \
   nvcc -arch=sm_70 -c /opt/selftest/kernel.cu -o "$SB/tmp-kernel2.o"
@@ -89,7 +95,7 @@ grep -q 'version 5\.' "$SB/v-bash3.txt"
 echo "bash from PATH is the rootfs's, not the host's"
 
 echo
-echo "=== 7. cleanup (the image archive step needs the disk back) ==="
+echo "=== 8. cleanup (the image archive step needs the disk back) ==="
 rm -rf "$SB"
 df -h / | tail -1
 echo "=== sandbox selftest PASSED ==="

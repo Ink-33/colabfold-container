@@ -35,12 +35,37 @@ problem follow from it:
 |---|---|---|
 | bash | 5.1 | the build script's shell; associative arrays and negative array subscripts are required |
 | CUDA toolkit | 12.4.1 (V12.4.131), devel | `nvcc`, `ptxas`, cuBLAS/cuBLASLt, CUPTI headers (`extras/CUPTI/include`) |
-| gcc / g++ | 12 | the host compiler nvcc drives; C++17 |
+| gcc / g++ | 12.3.0 (the distribution's `gcc-12`) | the host compiler nvcc drives; C++17, and `std::to_chars` for floating point (GCC 11+) |
 | binutils | distribution | `as`, `ld`, `ar`, `ranlib`, `nm`, `strip`, `objcopy`, `readelf` |
 | glibc + libc6-dev | 2.35 | the rootfs's own C library, and the crt files the linker needs |
 | zlib1g-dev | distribution | `<zlib.h>`, included by the featuriser's host code |
 | libzstd1 | distribution | `dlopen`-ed at run time, never linked, so no `-dev` package |
 | curl, gzip | distribution | run as child processes by the weight fetcher and the CCD reader |
+
+### Pinning a pair, not two versions
+
+nvcc is not one compiler. It preprocesses and compiles the host code with the installed
+GCC, and hands the device code to its own front end, so the two have to agree — and taking
+the newest of each does not work. Both directions are real, and both were reproduced on
+this toolchain's targets:
+
+* **A GCC newer than the toolkit breaks a header nobody wrote.** CUDA 12.4 with GCC 12.4
+  fails inside GCC's own `avx512bf16vlintrin.h`, on `__builtin_ia32_cvtne2ps2bf16_*`: the
+  header declares builtins the CUDA front end does not know.
+* **A GCC older than the sources need breaks the sources.** CUDA 12.4 with GCC 9 parses
+  that header and then has no `std::to_chars` for floating point, which arrived in GCC 11.
+
+The rule that follows from the first case: **the GCC must predate the toolkit's release**,
+because nvcc only knows the builtins of the GCC releases that existed when it was built.
+The `gcc-12` here is 12.3.0 (2023-05), older than this toolkit (2024-02) and inside
+NVIDIA's support window. It also keeps the same major version as the toolchains these
+ports are otherwise built with, which is what makes cross-toolchain comparisons meaningful.
+
+A version table cannot enforce that, so CI compiles and runs `selftest/compat.cu`: one
+translation unit that includes `<immintrin.h>`, calls `std::to_chars` on a `float`, and
+takes the address of `copy_file_range` — the first two are the pairing, the third is the C
+library (`copy_file_range` is a glibc 2.27 interface, so an older rootfs fails to link, and
+a binary built against a newer one fails to load). Both would fail silently otherwise.
 
 Deliberately absent: **cmake, ninja, make, git, python**. `build.sh` invokes no build
 generator and no VCS, and the source tree is expected to be mounted rather than cloned.
@@ -103,9 +128,12 @@ archive as an artifact (7-day retention):
   free disk space → buildx build → push to ghcr.io → self-checks → docker save | gzip -9
 ```
 
-The artifact is `colabfold-toolchain.tar.gz` plus a `.sha256`. It is a plain
-docker-archive, which is what the extracting script below expects. Download it from the
-workflow's **Artifacts** section; no registry login is needed to build from it.
+The artifact is `colabfold-toolchain.tar.gz` plus a `.sha256`, about 4 GB: it is a
+docker-archive, and the layers inside it are already compressed, so the gzip on top buys
+nothing but a single file. `scripts/extract_sandbox.sh` handles both layer layouts — plain
+`<id>/layer.tar` from a classic image store and compressed `blobs/sha256/...` from a
+containerd-backed one — by sniffing each layer's magic. Download it from the workflow's
+**Artifacts** section; no registry login is needed.
 
 To build locally instead:
 
@@ -175,11 +203,14 @@ Every build runs, and fails the build on:
    (`-lcublas -lcublasLt -ldl`), then `cuobjdump -sass` finds the kernel — this is what
    proves `cicc`/`ptxas`/`fatbinary` are reachable, since nvcc does not look them up on
    `PATH`.
-4. The same, with the rootfs **unpacked into a directory** and started by its own loader
+4. `selftest/compat.cu`, compiled by nvcc and then **run**: `<immintrin.h>` (the GCC/nvcc
+   pairing), `std::to_chars` on a `float` (the other direction of the same pairing), and
+   `copy_file_range` (a glibc 2.27 interface).
+5. The same, with the rootfs **unpacked into a directory** and started by its own loader
    (`selftest/sandbox_selftest.sh`). That is the mode a real site uses, and the only one
    where the relay's root detection and the host-loader failure mode are exercised at
-   all. It compiles a `.cu` and runs an nvcc compile through `PATH` as a build script
-   would.
+   all. It compiles a `.cu`, runs the pairing test, and does an nvcc compile through
+   `PATH` as a build script would.
 
 No GPU is required: compiling for `sm_70` needs no Volta card, only the toolkit.
 

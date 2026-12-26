@@ -18,6 +18,7 @@
 # that name, `.wh..wh..opq` empties a directory before the layer's own entries land in it.
 
 set -e
+set -o pipefail
 
 TAR=$1
 DEST=$2
@@ -62,12 +63,34 @@ echo
 echo "=== 2. apply the layers in order, with whiteout handling ==="
 date
 mkdir -p "$DEST"
+
+# A layer is not always a plain tar. `docker save` from a classic image store writes
+# <id>/layer.tar; the same command on a containerd-backed store writes OCI blobs
+# (blobs/sha256/<digest>) that are already gzip- or zstd-compressed. Sniff the magic
+# rather than trusting either layout.
+unpack() {
+  local file=$1 dest=$2 magic
+  magic=$(head -c 4 "$file" | od -An -tx1 | tr -d ' \n')
+  case $magic in
+    1f8b*)
+      gzip -dc "$file" | tar -xf - -C "$dest" --no-same-owner --delay-directory-restore ;;
+    28b52ffd)
+      if ! command -v zstd >/dev/null 2>&1; then
+        echo "FATAL: $file is zstd-compressed and zstd is not installed" >&2
+        return 1
+      fi
+      zstd -dc "$file" | tar -xf - -C "$dest" --no-same-owner --delay-directory-restore ;;
+    *)
+      tar -xf "$file" -C "$dest" --no-same-owner --delay-directory-restore ;;
+  esac
+}
+
 while IFS= read -r layer; do
   echo "  layer: $layer"
   # --no-same-owner: the archive's numeric owners mean nothing here and need root.
   # --delay-directory-restore: a directory's own mode is applied after its contents, so
   #   a read-only directory in the archive does not block the entries written into it.
-  tar -xf "$WORK/$layer" -C "$DEST" --no-same-owner --delay-directory-restore
+  unpack "$WORK/$layer" "$DEST"
   # ...and across layers: an image may ship 0555 directories, and the next layer still
   # has to be written into them. Owner-write is restored, nothing else is touched.
   find "$DEST" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true
