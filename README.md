@@ -1,7 +1,7 @@
 # colabfold-container
 
 A pinned build toolchain for [colabfold-cuda](https://github.com/sokrypton/colabfold-cuda),
-packaged as a rootfs: bash 5, gcc 12, CUDA 12.4 devel, and the few host libraries the
+packaged as a rootfs: bash 5, gcc 12, CUDA 12.8 devel, and the few host libraries the
 build actually uses. Nothing else — no source tree, no weights, no model runtime.
 
 The point is that a build of the CUDA ports should be attributable to one named
@@ -34,7 +34,7 @@ problem follow from it:
 | Component | Version | Why |
 |---|---|---|
 | bash | 5.1 | the build script's shell; associative arrays and negative array subscripts are required |
-| CUDA toolkit | 12.4.1 (V12.4.131), devel | `nvcc`, `ptxas`, cuBLAS/cuBLASLt, CUPTI headers (`extras/CUPTI/include`) |
+| CUDA toolkit | 12.8.1 (V12.8.93), devel | `nvcc`, `ptxas`, cuBLAS/cuBLASLt, CUPTI headers (`extras/CUPTI/include`) |
 | gcc / g++ | 12.3.0 (the distribution's `gcc-12`) | the host compiler nvcc drives; C++17, and `std::to_chars` for floating point (GCC 11+) |
 | binutils | distribution | `as`, `ld`, `ar`, `ranlib`, `nm`, `strip`, `objcopy`, `readelf` |
 | glibc + libc6-dev | 2.35 | the rootfs's own C library, and the crt files the linker needs |
@@ -292,7 +292,7 @@ accident: the only way a build uses this toolchain is being *run* by it.
 
 Every build runs, and fails the build on:
 
-1. `bash --version` reports 5.x, `nvcc --version` reports `release 12.4`, `g++` reports 12.
+1. `bash --version` reports 5.x, `nvcc --version` reports `release 12.8`, `g++` reports 12.
 2. Through the relay: a `.so` compiles (`gcc` → `cc1` → `as` → `ld`, crt and headers from
    the rootfs) **and** a separate process `dlopen`s it and gets the expected value back
    (so the artifact matches the rootfs's libc, not the host's).

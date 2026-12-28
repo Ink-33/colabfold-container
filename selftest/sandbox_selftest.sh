@@ -52,7 +52,14 @@ grep -q 'version 5\.' "$SB/v-bash2.txt"
 
 "$SB/usr/local/cuda/bin/nvcc" --version > "$SB/v-nvcc.txt" 2>&1
 tail -2 "$SB/v-nvcc.txt"
-grep -q 'release 12\.4' "$SB/v-nvcc.txt"
+grep -q 'release 12\.8' "$SB/v-nvcc.txt"
+
+# This rootfs exists to build ports whose only shipped architecture is sm_70. A toolkit that has
+# dropped Volta compiles nothing here, so the deploy-time self-test asks the question directly
+# rather than letting the first real build discover it.
+"$SB/usr/local/cuda/bin/nvcc" --list-gpu-arch > "$SB/v-archs.txt" 2>&1
+echo "gpu arches: $(tr '\n' ' ' < "$SB/v-archs.txt")"
+grep -qx 'compute_70' "$SB/v-archs.txt"
 
 "$SB/opt/cc-relay/gcc" --version > "$SB/v-gcc.txt" 2>&1
 head -1 "$SB/v-gcc.txt"
