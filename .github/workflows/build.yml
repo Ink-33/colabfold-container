@@ -91,12 +91,14 @@ jobs:
             set -e
             bash --version | head -1
             nvcc --version | tail -2
+            nvcc --list-gpu-arch
             gcc --version | head -1
             g++ --version | head -1
             cuobjdump --version | tail -2
             echo "--- pinned assertions ---"
             bash --version | head -1 | grep -q "version 5\." && echo "bash 5.x OK"
-            nvcc --version | grep -q "release 12\.4" && echo "nvcc 12.4 OK"
+            nvcc --version | grep -q "release 12\.8" && echo "nvcc 12.8 OK"
+            nvcc --list-gpu-arch | grep -qx "compute_70" && echo "compute_70 still supported OK"
           ' | tee toolchain-versions.txt
           cat toolchain-versions.txt
 

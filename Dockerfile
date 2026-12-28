@@ -19,7 +19,7 @@
 #
 # This image answers the third one only partly (it cannot know your checkouts), but it
 # removes the first two completely: every version in here is a version we chose and can
-# name later — bash 5, gcc 12, CUDA 12.4 — and the image prints them.
+# name later — bash 5, gcc 12, CUDA 12.8 — and the image prints them.
 #
 # What is in here, and why only this
 # ----------------------------------
@@ -43,7 +43,7 @@
 # The archive is a plain docker-archive. Unpack it into a directory with
 # scripts/extract_sandbox.sh and drive it with colabfold-exec.sh; see README.md.
 
-FROM nvidia/cuda:12.4.1-devel-ubuntu22.04
+FROM nvidia/cuda:12.8.1-devel-ubuntu22.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8 \
@@ -120,7 +120,9 @@ RUN set -eux; \
     bash --version > /tmp/v-bash.txt 2>&1; head -1 /tmp/v-bash.txt; \
     grep -q 'version 5\.' /tmp/v-bash.txt; \
     nvcc --version > /tmp/v-nvcc.txt 2>&1; tail -2 /tmp/v-nvcc.txt; \
-    grep -q 'release 12\.4' /tmp/v-nvcc.txt; \
+    grep -q 'release 12\.8' /tmp/v-nvcc.txt; \
+    nvcc --list-gpu-arch > /tmp/v-archs.txt 2>&1; echo "gpu arches:"; cat /tmp/v-archs.txt; \
+    grep -qx 'compute_70' /tmp/v-archs.txt; \
     gcc --version > /tmp/v-gcc.txt 2>&1; head -1 /tmp/v-gcc.txt; \
     g++ --version > /tmp/v-gxx.txt 2>&1; head -1 /tmp/v-gxx.txt; \
     grep -q ' 12\.' /tmp/v-gxx.txt; \
